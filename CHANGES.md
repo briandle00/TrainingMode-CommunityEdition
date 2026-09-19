@@ -28,7 +28,10 @@ next, or what Phillip did instead).
   next/previous trial (instead of save/load state).
 - **Watch Demo** sets both recordings to Playback (slot 1), Auto Restore to
   Playback Ends and Loop off, and restores; it loops. Each loop that plays
-  through records the moves the human side lands - the checklist.
+  through records the moves the human side lands - the checklist. It ends at
+  the demo's kill: what the demo does after the CPU dies is not part of the
+  trial, so the checklist is every hit the demo lands up to the end of the
+  recording or the kill, whichever comes first.
 - **Try It** plays the demo once to learn the checklist, then hands you the
   human side (HMN Mode Off) against the CPU's recording, on repeat. The
   checklist ticks off as the same moves land in the same order; other hits in
@@ -39,8 +42,14 @@ next, or what Phillip did instead).
   move, dash grab is grab, slow and quick ledge/getup attacks are one; a
   special is its own state. "Landed" is the CPU counter options' test: a new
   attack instance puts the CPU in hitlag, or the CPU has just been grabbed.
-- The checklist is one message: `Trial 3/12 <name>`, then the moves - landed
-  in brackets, the next one after `>`.
+- **The checklist stays on screen** while the trial is up, in the same info
+  panel the other trainers use (`HUD_DrawInfoPanel` from a GX link, like
+  `laserland.c`): `Trial 3/12` with how many of the moves are in, then one row
+  a move - `done`, `<- next`, or blank - as a 2D fighter's trial list. While
+  the demo plays, the rows fill in as it lands them. A long trial scrolls a
+  window of six rows around the next move. It used to be a single OSD message,
+  which faded a few seconds in: with nothing left on screen, a one-move trial
+  looked like it was passing by itself.
 - **Moving between trials**: one with the same fighters and stage loads in
   place (`Record_MemcardLoad`). Any other goes back through the import
   screen: the Lab puts the file number in `onload_fileno` and packs the card

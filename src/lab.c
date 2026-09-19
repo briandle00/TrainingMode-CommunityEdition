@@ -5891,6 +5891,15 @@ static int stc_trial_learning = false;  // Try It's first loop plays the demo
 static s16 stc_trial_lasthit = -1;
 static int stc_trial_grabbed = false;
 static int stc_trial_frames = 0;        // frames played since the last restore
+static int stc_trial_killed = false;    // the demo's kill: the checklist ends there
+
+#define TRIAL_HUD_ROWS 6         // moves shown at once (the panel's height)
+static GOBJ *stc_trial_hud = NULL;
+static char stc_trial_hud_label[TRIAL_HUD_ROWS + 1][24];
+static char stc_trial_hud_info[TRIAL_HUD_ROWS + 1][24];
+static const char *stc_trial_hud_labelp[TRIAL_HUD_ROWS + 1];
+static const char *stc_trial_hud_infop[TRIAL_HUD_ROWS + 1];
+static int stc_trial_hud_rows = 0;
 
 static TrialEntry stc_trials[TRIAL_SET_MAX];
 static int stc_trials_n = -1;           // -1: card not read yet
@@ -5954,41 +5963,79 @@ static const char *Trials_MoveName(int move)
     return move >= 341 ? "special" : "hit";
 }
 
-// "Trial 3/12 <name>" when the set is known
-static int Trials_Title(char *buf)
+// The checklist on screen, for as long as the trial is up: the moves to land
+// in order, ticked off as they go in. A 2D fighter's trial list, near enough.
+// (It used to be one OSD message, which faded a few seconds in and left
+// nothing to follow - and with nothing on screen a one-move trial looked like
+// it was passing by itself.)
+static void Trials_HUDBuild(void)
 {
-    if (stc_trials_cur >= 0 && stc_trials_n > 0) {
-        char *name = stc_trials[stc_trials_cur].name;
-        if (strncmp(name, "ML ", 3) == 0) name += 3;
-        return sprintf(buf, "Trial %d/%d %s\n", stc_trials_cur + 1, stc_trials_n, name);
+    int n = 0;
+    char *label = stc_trial_hud_label[n], *info = stc_trial_hud_info[n];
+    if (stc_trials_cur >= 0 && stc_trials_n > 0)
+        sprintf(label, "Trial %d/%d", stc_trials_cur + 1, stc_trials_n);
+    else
+        sprintf(label, "Trial");
+    if (stc_trial_cleared)
+        sprintf(info, "CLEAR!");
+    else if (stc_trial_learning || stc_trial_target_n < 0)
+        sprintf(info, "watch the demo");
+    else if (stc_trial_target_n == 0)
+        sprintf(info, "no hits to copy");
+    else
+        sprintf(info, "%d of %d landed", stc_trial_progress, stc_trial_target_n);
+    n++;
+
+    // the moves: a window around the one to land next, so a long trial still fits
+    int total = stc_trial_learning || stc_trial_target_n < 0 ? stc_trial_seq_n : stc_trial_target_n;
+    const u16 *moves = stc_trial_learning || stc_trial_target_n < 0 ? stc_trial_seq : stc_trial_target;
+    int first = 0;
+    if (total > TRIAL_HUD_ROWS) {
+        first = stc_trial_progress - TRIAL_HUD_ROWS / 2;
+        if (first > total - TRIAL_HUD_ROWS) first = total - TRIAL_HUD_ROWS;
+        if (first < 0) first = 0;
     }
-    return sprintf(buf, "Trial\n");
+    for (int i = first; i < total && n <= TRIAL_HUD_ROWS; i++, n++) {
+        sprintf(stc_trial_hud_label[n], "%d. %s", i + 1, Trials_MoveName(moves[i]));
+        if (stc_trial_learning || stc_trial_target_n < 0)
+            sprintf(stc_trial_hud_info[n], "in the demo");
+        else if (i < stc_trial_progress)
+            sprintf(stc_trial_hud_info[n], "done");
+        else if (i == stc_trial_progress)
+            sprintf(stc_trial_hud_info[n], "<- next");
+        else
+            sprintf(stc_trial_hud_info[n], " ");
+    }
+    if (n == 1) {       // nothing to list yet
+        sprintf(stc_trial_hud_label[n], "  ");
+        sprintf(stc_trial_hud_info[n], stc_trial_target_n == 0 ? "get where it ends up" : "...");
+        n++;
+    }
+    for (int i = 0; i < n; i++) {
+        stc_trial_hud_labelp[i] = stc_trial_hud_label[i];
+        stc_trial_hud_infop[i] = stc_trial_hud_info[i];
+    }
+    stc_trial_hud_rows = n;
 }
 
-// The checklist as one message: done moves in brackets, the next one marked.
-static void Trials_Announce(int color)
+static void Trials_HUD_GX(GOBJ *gobj, int pass)
 {
-    static char buf[320];
-    int n = Trials_Title(buf);
-    if (stc_trial_learning || stc_trial_target_n < 0) {
-        sprintf(buf + n, "watch the demo...");
-    } else if (stc_trial_target_n == 0) {
-        sprintf(buf + n, "no hits in the demo -\nget to where it ends up");
-    } else {
-        n += sprintf(buf + n, "%d/%d: ", stc_trial_progress, stc_trial_target_n);
-        for (int i = 0; i < stc_trial_target_n && n < (int)sizeof(buf) - 24; i++) {
-            const char *name = Trials_MoveName(stc_trial_target[i]);
-            if (i < stc_trial_progress)
-                n += sprintf(buf + n, "[%s] ", name);
-            else if (i == stc_trial_progress)
-                n += sprintf(buf + n, "> %s ", name);
-            else
-                n += sprintf(buf + n, "%s ", name);
-        }
-        if (stc_trial_cleared)
-            sprintf(buf + n, "\nCLEAR!");
+    if (pass != 2 || stc_trial_mode == TRIAL_OFF || stc_trial_hud_rows <= 0)
+        return;
+    event_vars->HUD_DrawInfoPanel(stc_trial_hud_labelp, stc_trial_hud_infop,
+                                  stc_trial_hud_rows);
+}
+
+static void Trials_HUDShow(int on)
+{
+    if (on && stc_trial_hud == NULL) {
+        stc_trial_hud = GObj_Create(0, 0, 0);
+        GObj_AddGXLink(stc_trial_hud, Trials_HUD_GX, GXLINK_HUD, 80);
+    } else if (!on && stc_trial_hud != NULL) {
+        GObj_Destroy(stc_trial_hud);
+        stc_trial_hud = NULL;
+        stc_trial_hud_rows = 0;
     }
-    event_vars->Message_Display(OSD_Miscellaneous, 0, color, "%s", buf);
 }
 
 // the export header of a file on the card (the same read as the import screen's)
@@ -6080,7 +6127,8 @@ static void Trials_Begin(void)
     LabOptions_Record[OPTREC_LOOP].val = 0;
     LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_PLAYBACK_END;
     Record_LoadSavestate(rec_state);
-    Trials_Announce(MSGCOLOR_WHITE);
+    Trials_HUDShow(true);
+    Trials_HUDBuild();
 }
 
 static void Trials_Go(int delta)
@@ -6152,8 +6200,8 @@ void Trials_OnRestore(void)
     stc_trial_clear_timer = 0;
     stc_trial_lasthit = -1;
     stc_trial_grabbed = false;
-    if (stc_trial_mode == TRIAL_TRY)
-        Trials_Announce(MSGCOLOR_WHITE);
+    stc_trial_killed = false;
+    Trials_HUDBuild();
 }
 
 void Trials_Think(GOBJ *hmn, GOBJ *cpu)
@@ -6186,6 +6234,11 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
         return;
     }
 
+    // the kill ends the list: what the demo did after it is not this trial
+    int cpu_state = cpu_data->state_id;
+    if (ASID_DEADDOWN <= cpu_state && cpu_state <= ASID_DEADUPFALLHITCAMERAICE)
+        stc_trial_killed = true;
+
     // the same test as the CPU counter options: a new attack instance put the
     // CPU in hitlag, or the CPU has just been grabbed
     int landed = false;
@@ -6201,8 +6254,12 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
         return;
 
     int move = Trials_MoveClass(hmn_data->state_id);
-    if (stc_trial_seq_n < TRIAL_MAX)
+    // the checklist is every hit the demo lands, up to the end of the
+    // recording or the kill, whichever comes first
+    if (stc_trial_seq_n < TRIAL_MAX && !stc_trial_killed)
         stc_trial_seq[stc_trial_seq_n++] = move;
+    if (stc_trial_learning || stc_trial_target_n < 0)
+        Trials_HUDBuild();          // the demo's moves as they land
 
     if (stc_trial_mode != TRIAL_TRY || stc_trial_learning || stc_trial_target_n <= 0)
         return;
@@ -6212,10 +6269,8 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     if (stc_trial_progress == stc_trial_target_n) {
         stc_trial_cleared = true;
         SFX_PlayCommon(1);
-        Trials_Announce(MSGCOLOR_GREEN);
-    } else {
-        Trials_Announce(MSGCOLOR_WHITE);
     }
+    Trials_HUDBuild();
 }
 
 void Trials_ChangeMode(GOBJ *menu_gobj, int value)
@@ -6228,8 +6283,10 @@ void Trials_ChangeMode(GOBJ *menu_gobj, int value)
         return;
     }
     stc_trial_mode = value;
-    if (value == TRIAL_OFF)
+    if (value == TRIAL_OFF) {
+        Trials_HUDShow(false);
         return;
+    }
     if (stc_trials_n < 0)
         Trials_Scan();
     Trials_Begin();

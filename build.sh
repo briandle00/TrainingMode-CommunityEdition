@@ -21,7 +21,7 @@ if [ ! -f "${iso}" ]; then
     exit 1
 fi
 
-if [[ "$(uname)" =~ "MSYS" ]]; then
+if [[ "$(uname)" =~ "MSYS" || "$(uname)" =~ "MINGW" || "$(uname)" =~ "CYGWIN" ]]; then
     gc_fst="bin/gc_fst.exe"
     hgecko="bin/hgecko.exe"
     hmex="bin/hmex.exe"
