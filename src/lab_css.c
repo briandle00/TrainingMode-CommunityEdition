@@ -11,6 +11,9 @@ static GXColor text_gold = {255, 211, 0, 255};
 static EventDesc *event_desc;
 
 ExportHeader *GetExportHeaderFromCard(int slot, char *fileName, void *buffer);
+void Trials_AutostartThink(GOBJ *gobj);
+static int stc_trial_autostart_file = -1;   // Melee Lab edition, Trials
+static int stc_trial_autostart_bits = 0;
 int CSS_ID(int ext_id);
 int GetSelectedFighterIdOnCssForHmn();
 void Memcard_Wait(void);
@@ -59,10 +62,78 @@ void OnCSSLoad(HSD_Archive *archive)
     EventDesc *(*GetEventDesc)(int page, int event) = RTOC_PTR(TM_FUNC + (1 * 4));
     event_desc = GetEventDesc(1, 0);
     event_desc->stage = -1;
+
+    // Melee Lab edition, Trials: the Lab came back here for a trial with other
+    // fighters or another stage - import it without waiting for a press
+    if ((*onload_slot & TRIAL_ONLOAD_AUTOSTART) && *onload_fileno >= 0) {
+        stc_trial_autostart_file = *onload_fileno;
+        stc_trial_autostart_bits = *onload_slot;
+        GOBJ *gobj = GObj_Create(0, 0, 0);
+        GObj_AddProc(gobj, Trials_AutostartThink, 8);
+    }
     *onload_fileno = -1;
 
     Cam_Button_Create();
     Hazards_Button_Create();
+}
+
+// Melee Lab edition, Trials: what pressing A on that file in Import does - the
+// fighters and stage from its header, then on into the Lab, which loads it.
+void Trials_AutostartThink(GOBJ *gobj)
+{
+    static int wait = 0;
+    if (++wait < 3)
+        return;                   // let the screen finish coming up
+    wait = 0;
+    GObj_Destroy(gobj);
+
+    int slot = stc_trial_autostart_bits & TRIAL_ONLOAD_SLOT;
+    int file_no = stc_trial_autostart_file;
+    ExportHeader header;
+    int found = false;
+    s32 mem_size, sector_size;
+    if (CARDProbeEx(slot, &mem_size, &sector_size) == CARD_RESULT_READY) {
+        stc_memcard_work->is_done = 0;
+        if (CARDMountAsync(slot, stc_memcard_work->work_area, 0, Memcard_RemovedCallback) == CARD_RESULT_READY) {
+            Memcard_Wait();
+            stc_memcard_work->is_done = 0;
+            if (CARDCheckAsync(slot, Memcard_RemovedCallback) == CARD_RESULT_READY) {
+                Memcard_Wait();
+                CARDStat stat;
+                if (CARDGetStatus(slot, file_no, &stat) == CARD_RESULT_READY) {
+                    void *buffer = calloc(CARD_READ_SIZE);
+                    ExportHeader *h = GetExportHeaderFromCard(slot, stat.fileName, buffer);
+                    if (h != NULL) {
+                        memcpy(&header, h, sizeof(header));
+                        found = true;
+                    }
+                    HSD_Free(buffer);
+                }
+            }
+            CARDUnmount(slot);
+            stc_memcard_work->is_done = 0;
+        }
+    }
+    if (!found)
+        return;                   // just stay on the import screen
+
+    VSMinorData *css_minorscene = *stc_css_minorscene;
+    Preload *preload = Preload_GetTable();
+    css_minorscene->vs_data.match_init.playerData[0].c_kind = header.metadata.hmn;
+    css_minorscene->vs_data.match_init.playerData[0].costume = header.metadata.hmn_costume;
+    preload->queued.fighters[0].kind = header.metadata.hmn;
+    preload->queued.fighters[0].costume = header.metadata.hmn_costume;
+    css_minorscene->vs_data.match_init.playerData[1].c_kind = header.metadata.cpu;
+    css_minorscene->vs_data.match_init.playerData[1].costume = header.metadata.cpu_costume;
+    preload->queued.fighters[1].kind = header.metadata.cpu;
+    preload->queued.fighters[1].costume = header.metadata.cpu_costume;
+    css_minorscene->vs_data.match_init.stage = header.metadata.stage_external;
+    preload->queued.stage = header.metadata.stage_external;
+    Preload_Update();
+    *stc_css_exitkind = 1;
+    event_desc->stage = header.metadata.stage_external;
+    *onload_fileno = file_no;
+    *onload_slot = stc_trial_autostart_bits;     // the Lab switches Trials back on
 }
 
 void Read_Recordings()

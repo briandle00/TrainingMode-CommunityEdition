@@ -3572,9 +3572,18 @@ static EventMenu LabMenu_Record = {
 enum lab_trials_option
 {
     OPTTRIAL_MODE,
+    OPTTRIAL_ONSUCCESS,
+    OPTTRIAL_NEXT,
+    OPTTRIAL_PREV,
     OPTTRIAL_RESTART,
 
     OPTTRIAL_COUNT
+};
+
+enum lab_trial_onsuccess
+{
+    TRIAL_SUCCESS_REPEAT,
+    TRIAL_SUCCESS_NEXT,
 };
 
 enum lab_trial_mode
@@ -3587,22 +3596,49 @@ enum lab_trial_mode
 };
 
 static const char *LabValues_TrialMode[] = {"Off", "Watch Demo", "Try It"};
+static const char *LabValues_TrialOnSuccess[] = {"Repeat", "Next Trial"};
 
 void Trials_ChangeMode(GOBJ *menu_gobj, int value);
 void Trials_Restart(GOBJ *menu_gobj);
+void Trials_Next(GOBJ *menu_gobj);
+void Trials_Prev(GOBJ *menu_gobj);
 void Trials_Think(GOBJ *hmn, GOBJ *cpu);
 void Trials_OnRestore(void);
+void Trials_OnMemcardLoad(int slot, int file_no);
+void Trials_Resume(int onload_bits);
+int Trials_On(void);
 
 static EventOption LabOptions_Trials[OPTTRIAL_COUNT] = {
     {
         .kind = OPTKIND_STRING,
         .name = "Trial",
         .desc = {"Watch Demo: both recordings play, looping.",
-                 "Try It: you play, the CPU plays its recording.",
-                 "Watch the demo through once before trying."},
+                 "Try It: the demo plays once, then you play",
+                 "against the CPU's recording, on repeat.",
+                 "D-Pad Left/Right: previous/next trial."},
         .values = LabValues_TrialMode,
         .value_num = countof(LabValues_TrialMode),
         .OnChange = Trials_ChangeMode,
+    },
+    {
+        .kind = OPTKIND_STRING,
+        .name = "On Success",
+        .desc = {"Repeat: go again from the start.",
+                 "Next Trial: move on to the next one."},
+        .values = LabValues_TrialOnSuccess,
+        .value_num = countof(LabValues_TrialOnSuccess),
+    },
+    {
+        .kind = OPTKIND_FUNC,
+        .name = "Next Trial",
+        .desc = {"The next Melee Lab trial on the memory card."},
+        .OnSelect = Trials_Next,
+    },
+    {
+        .kind = OPTKIND_FUNC,
+        .name = "Previous Trial",
+        .desc = {"The previous Melee Lab trial on the memory card."},
+        .OnSelect = Trials_Prev,
     },
     {
         .kind = OPTKIND_FUNC,

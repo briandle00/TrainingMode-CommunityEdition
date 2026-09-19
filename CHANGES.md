@@ -11,32 +11,47 @@ title screen reads "TM-CE v1.4 20DK Melee Lab".
 
 ### Trials
 
-`Main Menu -> Trials`, for a recording imported from Melee Lab (a moment from
+`Main Menu -> Trials`, for recordings imported from Melee Lab (a moment from
 a real game: the savestate is the position, the recordings are what happened
 next, or what Phillip did instead).
 
 | Option | |
 |---|---|
 | Trial | Off / Watch Demo / Try It |
+| On Success | Repeat / Next Trial |
+| Next Trial, Previous Trial | move through the set |
 | Restart | back to the start of the moment |
 
+- **The set** is every recording on the card whose name starts `ML ` (Melee
+  Lab writes them), in name order - Melee Lab names them by game date and
+  time, then the moment's time. While Trials is on, **D-Pad Right/Left** is
+  next/previous trial (instead of save/load state).
 - **Watch Demo** sets both recordings to Playback (slot 1), Auto Restore to
-  Playback Ends and Loop off, and restores. Every loop that plays through
-  records the moves the human side lands; the last one is the checklist.
-- **Try It** is the same with the human side live (HMN Mode Off). The
+  Playback Ends and Loop off, and restores; it loops. Each loop that plays
+  through records the moves the human side lands - the checklist.
+- **Try It** plays the demo once to learn the checklist, then hands you the
+  human side (HMN Mode Off) against the CPU's recording, on repeat. The
   checklist ticks off as the same moves land in the same order; other hits in
-  between don't break it. All of them: a green message and a sound.
+  between don't break it. All of them: CLEAR, a sound, and a second later the
+  moment again (On Success: Repeat) or the next trial (Next Trial; the last
+  trial repeats).
 - A move is what a player would call it: every angle of a tilt or smash is one
   move, dash grab is grab, slow and quick ledge/getup attacks are one; a
   special is its own state. "Landed" is the CPU counter options' test: a new
   attack instance puts the CPU in hitlag, or the CPU has just been grabbed.
-- The checklist is one message (`Trial 1/3`, then the moves: landed in
-  brackets, the next one marked `>`), shown when a try starts and on every
-  tick. A demo with no hits says so.
-- Switching Trials on from Off learns the demo again. State lives in statics in
-  `src/lab.c`, not `LabData` (whose layout is saved in savestates); the hooks
-  are `Trials_Think` at the top of `Event_Think_LabState_Normal` and
-  `Trials_OnRestore` at the end of `Record_Restart`.
+- The checklist is one message: `Trial 3/12 <name>`, then the moves - landed
+  in brackets, the next one after `>`.
+- **Moving between trials**: one with the same fighters and stage loads in
+  place (`Record_MemcardLoad`). Any other goes back through the import
+  screen: the Lab puts the file number in `onload_fileno` and packs the card
+  slot (bit 0), Trials mode (bits 4-5), On Success (bit 3) and an autostart
+  flag (bit 6) into `onload_slot` (`TRIAL_ONLOAD_*`, `lab_common.h`), then
+  exits; the import screen sees the flag and does what pressing A on that file
+  does; the Lab masks the slot back out and switches Trials on again.
+- State lives in statics in `src/lab.c`, not `LabData` (whose layout is saved
+  in savestates); the hooks are `Trials_Think` at the top of
+  `Event_Think_LabState_Normal`, `Trials_OnRestore` at the end of
+  `Record_Restart` and `Trials_OnMemcardLoad` in `Record_MemcardLoad`.
 
 ## Combo Training (the asm event)
 

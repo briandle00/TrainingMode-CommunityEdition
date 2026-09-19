@@ -606,6 +606,15 @@ static char *stage_names[] = {
 // CSS Import
 s8 *onload_fileno = R13_OFFSET(-0x4670);
 s8 *onload_slot = R13_OFFSET(-0x466F);
+
+// Melee Lab edition, Trials: going to a trial with other fighters or another
+// stage goes back through the import screen, which imports it by itself. What
+// it needs to carry is packed into onload_slot's spare bits; bit 0 is still the
+// memory card slot.
+#define TRIAL_ONLOAD_SLOT 0x01
+#define TRIAL_ONLOAD_GONEXT 0x08
+#define TRIAL_ONLOAD_MODE_SHIFT 4          // 2 bits: TRIAL_OFF/DEMO/TRY
+#define TRIAL_ONLOAD_AUTOSTART 0x40
 #define IMPORT_FILESPERPAGE 10
 enum ImportMenuStates
 {

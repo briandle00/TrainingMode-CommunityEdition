@@ -5784,6 +5784,8 @@ void Record_MemcardLoad(int slot, int file_no)
             // save to personal savestate
             event_vars->Savestate_Save_v1(event_vars->savestate, 0);
             event_vars->savestate_saved_while_mirrored = event_vars->loaded_mirrored;
+
+            Trials_OnMemcardLoad(slot, file_no);
         }
 
         HSD_Free(memcard_save.data);
@@ -5858,8 +5860,24 @@ void Record_LoadSavestate(Savestate_v1 *savestate) {
 // TRIALS ---------------------------------------------------------------------
 // Melee Lab edition (see LabMenu_Trials). The state lives here rather than in
 // LabData, whose layout is saved inside savestates.
+//
+// A trial set is every recording on the card named "ML ..." (Melee Lab names
+// them, so it decides the order), sorted by name. Moving to a trial with the
+// same fighters and stage loads it in place; any other goes back through the
+// import screen, which imports it by itself (TRIAL_ONLOAD_* in lab_common.h).
 
 #define TRIAL_MAX 16
+#define TRIAL_SET_MAX 64
+#define TRIAL_CLEAR_WAIT 60      // frames between a clear and the repeat / next
+
+typedef struct TrialEntry
+{
+    s8 file_no;
+    u8 hmn;
+    u8 cpu;
+    u16 stage;
+    char name[32];
+} TrialEntry;
 
 static int stc_trial_mode = TRIAL_OFF;
 static u16 stc_trial_target[TRIAL_MAX]; // moves the demo landed, in order
@@ -5868,9 +5886,29 @@ static u16 stc_trial_seq[TRIAL_MAX];    // moves landed since the last restore
 static int stc_trial_seq_n = 0;
 static int stc_trial_progress = 0;      // target moves landed in order so far
 static int stc_trial_cleared = false;
+static int stc_trial_clear_timer = 0;
+static int stc_trial_learning = false;  // Try It's first loop plays the demo
 static s16 stc_trial_lasthit = -1;
 static int stc_trial_grabbed = false;
 static int stc_trial_frames = 0;        // frames played since the last restore
+
+static TrialEntry stc_trials[TRIAL_SET_MAX];
+static int stc_trials_n = -1;           // -1: card not read yet
+static int stc_trials_cur = -1;
+static int stc_trial_slot = 0;          // the card and file loaded now
+static int stc_trial_file = -1;
+
+int Trials_On(void) { return stc_trial_mode != TRIAL_OFF; }
+
+void Trials_OnMemcardLoad(int slot, int file_no)
+{
+    stc_trial_slot = slot;
+    stc_trial_file = file_no;
+    stc_trials_cur = -1;
+    for (int i = 0; i < stc_trials_n; i++)
+        if (stc_trials[i].file_no == file_no)
+            stc_trials_cur = i;
+}
 
 // One id per move a player would name: every angle of a tilt or smash is the
 // same move, a special is its own state (they differ per character).
@@ -5916,46 +5954,202 @@ static const char *Trials_MoveName(int move)
     return move >= 341 ? "special" : "hit";
 }
 
+// "Trial 3/12 <name>" when the set is known
+static int Trials_Title(char *buf)
+{
+    if (stc_trials_cur >= 0 && stc_trials_n > 0) {
+        char *name = stc_trials[stc_trials_cur].name;
+        if (strncmp(name, "ML ", 3) == 0) name += 3;
+        return sprintf(buf, "Trial %d/%d %s\n", stc_trials_cur + 1, stc_trials_n, name);
+    }
+    return sprintf(buf, "Trial\n");
+}
+
 // The checklist as one message: done moves in brackets, the next one marked.
 static void Trials_Announce(int color)
 {
-    static char buf[256];
-    int n = 0;
-    if (stc_trial_target_n < 0) {
-        event_vars->Message_Display(OSD_Miscellaneous, 0, MSGCOLOR_WHITE,
-                                    "Trial: watch the demo through once");
-        return;
-    }
-    if (stc_trial_target_n == 0) {
-        event_vars->Message_Display(OSD_Miscellaneous, 0, color,
-                                    "Trial: no hits in the demo -\njust get to where it ends up");
-        return;
-    }
-    n += sprintf(buf + n, "Trial %d/%d\n", stc_trial_progress, stc_trial_target_n);
-    for (int i = 0; i < stc_trial_target_n && n < (int)sizeof(buf) - 24; i++) {
-        const char *name = Trials_MoveName(stc_trial_target[i]);
-        if (i < stc_trial_progress)
-            n += sprintf(buf + n, "[%s] ", name);
-        else if (i == stc_trial_progress)
-            n += sprintf(buf + n, "> %s ", name);
-        else
-            n += sprintf(buf + n, "%s ", name);
+    static char buf[320];
+    int n = Trials_Title(buf);
+    if (stc_trial_learning || stc_trial_target_n < 0) {
+        sprintf(buf + n, "watch the demo...");
+    } else if (stc_trial_target_n == 0) {
+        sprintf(buf + n, "no hits in the demo -\nget to where it ends up");
+    } else {
+        n += sprintf(buf + n, "%d/%d: ", stc_trial_progress, stc_trial_target_n);
+        for (int i = 0; i < stc_trial_target_n && n < (int)sizeof(buf) - 24; i++) {
+            const char *name = Trials_MoveName(stc_trial_target[i]);
+            if (i < stc_trial_progress)
+                n += sprintf(buf + n, "[%s] ", name);
+            else if (i == stc_trial_progress)
+                n += sprintf(buf + n, "> %s ", name);
+            else
+                n += sprintf(buf + n, "%s ", name);
+        }
+        if (stc_trial_cleared)
+            sprintf(buf + n, "\nCLEAR!");
     }
     event_vars->Message_Display(OSD_Miscellaneous, 0, color, "%s", buf);
+}
+
+// the export header of a file on the card (the same read as the import screen's)
+static ExportHeader *Trials_ReadHeader(int slot, char *file_name, void *buffer)
+{
+    CARDFileInfo info;
+    if (CARDOpen(slot, file_name, &info) != CARD_RESULT_READY)
+        return NULL;
+    if (CARDRead(&info, buffer, CARD_READ_SIZE, 0x1E00) != CARD_RESULT_READY) {
+        CARDClose(&info);
+        return NULL;
+    }
+    Memcard_Deobfuscate(buffer, CARD_READ_SIZE);
+    CARDClose(&info);
+    return buffer + 0x90;
+}
+
+static int Trials_NameCmp(const char *a, const char *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return (u8)*a - (u8)*b;
+}
+
+// every "ML ..." recording on the card, sorted by name
+static void Trials_Scan(void)
+{
+    stc_trials_n = 0;
+    int slot = stc_trial_slot;
+    s32 mem_size, sector_size;
+    if (CARDProbeEx(slot, &mem_size, &sector_size) != CARD_RESULT_READY)
+        return;
+    stc_memcard_work->is_done = 0;
+    if (CARDMountAsync(slot, stc_memcard_work->work_area, 0, Memcard_RemovedCallback) != CARD_RESULT_READY)
+        return;
+    Memcard_Wait();
+    stc_memcard_work->is_done = 0;
+    if (CARDCheckAsync(slot, Memcard_RemovedCallback) == CARD_RESULT_READY) {
+        Memcard_Wait();
+        void *buffer = calloc(CARD_READ_SIZE);
+        for (int i = 0; i < CARD_MAX_FILE && stc_trials_n < TRIAL_SET_MAX; i++) {
+            CARDStat stat;
+            if (CARDGetStatus(slot, i, &stat) != CARD_RESULT_READY)
+                continue;
+            if (strncmp(os_info->company, (char *)stat.company, sizeof(os_info->company)) != 0
+                    || strncmp(os_info->gameName, (char *)stat.gameName, sizeof(os_info->gameName)) != 0
+                    || strncmp("TMREC", stat.fileName, 5) != 0)
+                continue;
+            ExportHeader *header = Trials_ReadHeader(slot, stat.fileName, buffer);
+            if (header == NULL || strncmp(header->metadata.filename, "ML ", 3) != 0)
+                continue;
+            TrialEntry *t = &stc_trials[stc_trials_n++];
+            t->file_no = i;
+            t->hmn = header->metadata.hmn;
+            t->cpu = header->metadata.cpu;
+            t->stage = header->metadata.stage_external;
+            memcpy(t->name, header->metadata.filename, sizeof(t->name));
+            t->name[sizeof(t->name) - 1] = 0;
+        }
+        HSD_Free(buffer);
+    }
+    CARDUnmount(slot);
+    stc_memcard_work->is_done = 0;
+
+    // sort by name (insertion sort, a few dozen at most)
+    for (int a = 1; a < stc_trials_n; a++) {
+        TrialEntry t = stc_trials[a];
+        int b = a - 1;
+        while (b >= 0 && Trials_NameCmp(stc_trials[b].name, t.name) > 0) {
+            stc_trials[b + 1] = stc_trials[b];
+            b--;
+        }
+        stc_trials[b + 1] = t;
+    }
+    Trials_OnMemcardLoad(stc_trial_slot, stc_trial_file);
+}
+
+// set the recordings up for the current mode and start the moment
+static void Trials_Begin(void)
+{
+    stc_trial_target_n = -1;
+    stc_trial_learning = stc_trial_mode == TRIAL_TRY;
+    int hmn_playback = stc_trial_mode == TRIAL_DEMO || stc_trial_learning;
+    LabOptions_Record[OPTREC_HMNMODE].val = hmn_playback ? RECMODE_HMN_PLAYBACK : RECMODE_HMN_OFF;
+    LabOptions_Record[OPTREC_CPUMODE].val = RECMODE_CPU_PLAYBACK;
+    LabOptions_Record[OPTREC_HMNSLOT].val = 1;
+    LabOptions_Record[OPTREC_CPUSLOT].val = 1;
+    Record_ChangeMode_Common();
+    // loop the moment: restore once the recording(s) playing run out
+    LabOptions_Record[OPTREC_LOOP].val = 0;
+    LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_PLAYBACK_END;
+    Record_LoadSavestate(rec_state);
+    Trials_Announce(MSGCOLOR_WHITE);
+}
+
+static void Trials_Go(int delta)
+{
+    if (stc_trials_n < 0)
+        Trials_Scan();
+    if (stc_trials_n <= 0 || stc_trials_cur < 0) {
+        event_vars->Message_Display(OSD_Miscellaneous, 0, MSGCOLOR_RED,
+                                    "No Melee Lab trials on the card");
+        return;
+    }
+    int next = stc_trials_cur + delta;
+    if (next < 0 || next >= stc_trials_n) {
+        event_vars->Message_Display(OSD_Miscellaneous, 0, MSGCOLOR_WHITE,
+                                    next < 0 ? "First trial" : "Last trial - set done!");
+        return;
+    }
+    TrialEntry *cur = &stc_trials[stc_trials_cur];
+    TrialEntry *t = &stc_trials[next];
+    if (t->hmn == cur->hmn && t->cpu == cur->cpu && t->stage == cur->stage) {
+        Record_MemcardLoad(stc_trial_slot, t->file_no);   // same fighters and stage: in place
+        Trials_Begin();
+        return;
+    }
+    // other fighters or stage: back through the import screen, which imports it
+    *onload_fileno = t->file_no;
+    *onload_slot = stc_trial_slot | TRIAL_ONLOAD_AUTOSTART
+        | (stc_trial_mode << TRIAL_ONLOAD_MODE_SHIFT)
+        | (LabOptions_Trials[OPTTRIAL_ONSUCCESS].val == TRIAL_SUCCESS_NEXT ? TRIAL_ONLOAD_GONEXT : 0);
+    Lab_Exit(0);
+}
+
+void Trials_Next(GOBJ *menu_gobj) { Trials_Go(1); }
+void Trials_Prev(GOBJ *menu_gobj) { Trials_Go(-1); }
+
+// a trial carried over from the import screen: Trials back on as it was
+void Trials_Resume(int onload_bits)
+{
+    int mode = (onload_bits >> TRIAL_ONLOAD_MODE_SHIFT) & 3;
+    LabOptions_Trials[OPTTRIAL_ONSUCCESS].val =
+        (onload_bits & TRIAL_ONLOAD_GONEXT) ? TRIAL_SUCCESS_NEXT : TRIAL_SUCCESS_REPEAT;
+    if (mode == TRIAL_OFF || mode >= TRIAL_MODE_COUNT)
+        return;
+    LabOptions_Trials[OPTTRIAL_MODE].val = mode;
+    stc_trial_mode = mode;
+    Trials_Scan();
+    Trials_Begin();
 }
 
 void Trials_OnRestore(void)
 {
     // a demo loop that ran through is the checklist. (Record_Restart has already
     // reset the game timer by now, so count the frames ourselves.)
-    if (stc_trial_mode == TRIAL_DEMO && stc_trial_frames > 30) {
+    int ran = stc_trial_frames > 30;
+    if ((stc_trial_mode == TRIAL_DEMO || stc_trial_learning) && ran) {
         memcpy(stc_trial_target, stc_trial_seq, sizeof(stc_trial_target));
         stc_trial_target_n = stc_trial_seq_n;
+    }
+    // Try It: the demo has played once, now it's yours
+    if (stc_trial_learning && ran) {
+        stc_trial_learning = false;
+        LabOptions_Record[OPTREC_HMNMODE].val = RECMODE_HMN_OFF;
+        Record_ChangeMode_Common();
     }
     stc_trial_frames = 0;
     stc_trial_seq_n = 0;
     stc_trial_progress = 0;
     stc_trial_cleared = false;
+    stc_trial_clear_timer = 0;
     stc_trial_lasthit = -1;
     stc_trial_grabbed = false;
     if (stc_trial_mode == TRIAL_TRY)
@@ -5969,6 +6163,28 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     FighterData *hmn_data = hmn->userdata;
     FighterData *cpu_data = cpu->userdata;
     stc_trial_frames++;
+
+    // D-pad left/right: previous/next trial
+    if (Pause_CheckStatus(1) != 2) {
+        for (int port = 0; port < 4; port++) {
+            HSD_Pad *pad = PadGetMaster(port);
+            if (pad == NULL) continue;
+            if (pad->down & HSD_BUTTON_DPAD_RIGHT) { Trials_Go(1); return; }
+            if (pad->down & HSD_BUTTON_DPAD_LEFT) { Trials_Go(-1); return; }
+        }
+    }
+
+    // cleared: a moment to see it, then again or on to the next one
+    if (stc_trial_cleared) {
+        if (++stc_trial_clear_timer == TRIAL_CLEAR_WAIT) {
+            if (LabOptions_Trials[OPTTRIAL_ONSUCCESS].val == TRIAL_SUCCESS_NEXT
+                    && stc_trials_cur >= 0 && stc_trials_cur + 1 < stc_trials_n)
+                Trials_Go(1);
+            else
+                Record_LoadSavestate(rec_state);
+        }
+        return;
+    }
 
     // the same test as the CPU counter options: a new attack instance put the
     // CPU in hitlag, or the CPU has just been grabbed
@@ -5988,7 +6204,7 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     if (stc_trial_seq_n < TRIAL_MAX)
         stc_trial_seq[stc_trial_seq_n++] = move;
 
-    if (stc_trial_mode != TRIAL_TRY || stc_trial_cleared || stc_trial_target_n <= 0)
+    if (stc_trial_mode != TRIAL_TRY || stc_trial_learning || stc_trial_target_n <= 0)
         return;
     if (move != stc_trial_target[stc_trial_progress])
         return;
@@ -6011,23 +6227,12 @@ void Trials_ChangeMode(GOBJ *menu_gobj, int value)
         stc_trial_mode = TRIAL_OFF;
         return;
     }
-    if (value != TRIAL_OFF && stc_trial_mode == TRIAL_OFF)
-        stc_trial_target_n = -1;         // a fresh start learns the demo again
     stc_trial_mode = value;
     if (value == TRIAL_OFF)
         return;
-
-    // both loop the moment: restore once the recording(s) playing run out
-    LabOptions_Record[OPTREC_HMNMODE].val = value == TRIAL_DEMO ? RECMODE_HMN_PLAYBACK : RECMODE_HMN_OFF;
-    LabOptions_Record[OPTREC_CPUMODE].val = RECMODE_CPU_PLAYBACK;
-    LabOptions_Record[OPTREC_HMNSLOT].val = 1;
-    LabOptions_Record[OPTREC_CPUSLOT].val = 1;
-    Record_ChangeMode_Common();
-    LabOptions_Record[OPTREC_LOOP].val = 0;
-    LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_PLAYBACK_END;
-    Record_LoadSavestate(rec_state);
-    if (value == TRIAL_TRY)
-        Trials_Announce(MSGCOLOR_WHITE);
+    if (stc_trials_n < 0)
+        Trials_Scan();
+    Trials_Begin();
 }
 
 void Trials_Restart(GOBJ *menu_gobj)
@@ -6073,6 +6278,7 @@ void Savestates_Update()
                 int dpad_l = LabOptions_Controls[OPTCTRL_DPAD_LEFT].val;
                 if (dpad_r == DPAD_R_SAVE_STATE) savestate_mask = HSD_BUTTON_DPAD_RIGHT;
                 if (dpad_l == DPAD_L_LOAD_STATE) loadstate_mask = HSD_BUTTON_DPAD_LEFT;
+                if (Trials_On()) savestate_mask = loadstate_mask = 0;   // Trials_Think has them
             }
 
             // loop through all controller ports
@@ -7559,8 +7765,11 @@ void Event_Init(GOBJ *gobj)
     // check to immediately load recording
     if (*onload_fileno != -1)
     {
-        Record_MemcardLoad(*onload_slot, *onload_fileno);
+        int onload_bits = *onload_slot;
+        Record_MemcardLoad(onload_bits & TRIAL_ONLOAD_SLOT, *onload_fileno);
         LabOptions_Record[OPTREC_SAVE_LOAD] = Record_Load;
+        if (onload_bits & TRIAL_ONLOAD_AUTOSTART)
+            Trials_Resume(onload_bits);
 
         // When we load rwing savestates, we don't want infinite shields by default. This would cause desyncs galore.
         LabOptions_CPU[OPTCPU_SHIELD].val = CPUINFSHIELD_OFF;
