@@ -5846,11 +5846,194 @@ void Record_Restart(Savestate_v1 *savestate, int flags) {
     
     if (mirror) flags |= Savestate_Mirror;
     event_vars->Savestate_Load_v1(savestate, flags);
+    Trials_OnRestore();
 }
 
 void Record_LoadSavestate(Savestate_v1 *savestate) {
     Record_Restart(savestate, 0);
     Record_RerollSlotRNG();
+}
+
+
+// TRIALS ---------------------------------------------------------------------
+// Melee Lab edition (see LabMenu_Trials). The state lives here rather than in
+// LabData, whose layout is saved inside savestates.
+
+#define TRIAL_MAX 16
+
+static int stc_trial_mode = TRIAL_OFF;
+static u16 stc_trial_target[TRIAL_MAX]; // moves the demo landed, in order
+static int stc_trial_target_n = -1;     // -1: no full demo loop seen yet
+static u16 stc_trial_seq[TRIAL_MAX];    // moves landed since the last restore
+static int stc_trial_seq_n = 0;
+static int stc_trial_progress = 0;      // target moves landed in order so far
+static int stc_trial_cleared = false;
+static s16 stc_trial_lasthit = -1;
+static int stc_trial_grabbed = false;
+static int stc_trial_frames = 0;        // frames played since the last restore
+
+// One id per move a player would name: every angle of a tilt or smash is the
+// same move, a special is its own state (they differ per character).
+static int Trials_MoveClass(int state)
+{
+    if (ASID_ATTACK11 <= state && state <= ASID_ATTACK13) return ASID_ATTACK11;
+    if (ASID_ATTACK100START <= state && state <= ASID_ATTACK100END) return ASID_ATTACK100START;
+    if (ASID_ATTACKS3HI <= state && state <= ASID_ATTACKS3LW) return ASID_ATTACKS3S;
+    if (ASID_ATTACKS4HI <= state && state <= ASID_ATTACKS4LW) return ASID_ATTACKS4S;
+    if (state == ASID_CATCHDASH) return ASID_CATCH;
+    if (state == ASID_CLIFFATTACKSLOW) return ASID_CLIFFATTACKQUICK;
+    if (state == ASID_DOWNATTACKD) return ASID_DOWNATTACKU;
+    return state;
+}
+
+static const char *Trials_MoveName(int move)
+{
+    switch (move)
+    {
+    case ASID_ATTACK11: return "jab";
+    case ASID_ATTACK100START: return "rapid jab";
+    case ASID_ATTACKDASH: return "dash attack";
+    case ASID_ATTACKS3S: return "ftilt";
+    case ASID_ATTACKHI3: return "utilt";
+    case ASID_ATTACKLW3: return "dtilt";
+    case ASID_ATTACKS4S: return "fsmash";
+    case ASID_ATTACKHI4: return "usmash";
+    case ASID_ATTACKLW4: return "dsmash";
+    case ASID_ATTACKAIRN: return "nair";
+    case ASID_ATTACKAIRF: return "fair";
+    case ASID_ATTACKAIRB: return "bair";
+    case ASID_ATTACKAIRHI: return "uair";
+    case ASID_ATTACKAIRLW: return "dair";
+    case ASID_CATCH: return "grab";
+    case ASID_CATCHATTACK: return "pummel";
+    case ASID_THROWF: return "fthrow";
+    case ASID_THROWB: return "bthrow";
+    case ASID_THROWHI: return "uthrow";
+    case ASID_THROWLW: return "dthrow";
+    case ASID_CLIFFATTACKQUICK: return "ledge attack";
+    case ASID_DOWNATTACKU: return "getup attack";
+    }
+    return move >= 341 ? "special" : "hit";
+}
+
+// The checklist as one message: done moves in brackets, the next one marked.
+static void Trials_Announce(int color)
+{
+    static char buf[256];
+    int n = 0;
+    if (stc_trial_target_n < 0) {
+        event_vars->Message_Display(OSD_Miscellaneous, 0, MSGCOLOR_WHITE,
+                                    "Trial: watch the demo through once");
+        return;
+    }
+    if (stc_trial_target_n == 0) {
+        event_vars->Message_Display(OSD_Miscellaneous, 0, color,
+                                    "Trial: no hits in the demo -\njust get to where it ends up");
+        return;
+    }
+    n += sprintf(buf + n, "Trial %d/%d\n", stc_trial_progress, stc_trial_target_n);
+    for (int i = 0; i < stc_trial_target_n && n < (int)sizeof(buf) - 24; i++) {
+        const char *name = Trials_MoveName(stc_trial_target[i]);
+        if (i < stc_trial_progress)
+            n += sprintf(buf + n, "[%s] ", name);
+        else if (i == stc_trial_progress)
+            n += sprintf(buf + n, "> %s ", name);
+        else
+            n += sprintf(buf + n, "%s ", name);
+    }
+    event_vars->Message_Display(OSD_Miscellaneous, 0, color, "%s", buf);
+}
+
+void Trials_OnRestore(void)
+{
+    // a demo loop that ran through is the checklist. (Record_Restart has already
+    // reset the game timer by now, so count the frames ourselves.)
+    if (stc_trial_mode == TRIAL_DEMO && stc_trial_frames > 30) {
+        memcpy(stc_trial_target, stc_trial_seq, sizeof(stc_trial_target));
+        stc_trial_target_n = stc_trial_seq_n;
+    }
+    stc_trial_frames = 0;
+    stc_trial_seq_n = 0;
+    stc_trial_progress = 0;
+    stc_trial_cleared = false;
+    stc_trial_lasthit = -1;
+    stc_trial_grabbed = false;
+    if (stc_trial_mode == TRIAL_TRY)
+        Trials_Announce(MSGCOLOR_WHITE);
+}
+
+void Trials_Think(GOBJ *hmn, GOBJ *cpu)
+{
+    if (stc_trial_mode == TRIAL_OFF)
+        return;
+    FighterData *hmn_data = hmn->userdata;
+    FighterData *cpu_data = cpu->userdata;
+    stc_trial_frames++;
+
+    // the same test as the CPU counter options: a new attack instance put the
+    // CPU in hitlag, or the CPU has just been grabbed
+    int landed = false;
+    if (IsHitlagVictim(cpu) && cpu_data->dmg.atk_instance_hurtby != stc_trial_lasthit) {
+        stc_trial_lasthit = cpu_data->dmg.atk_instance_hurtby;
+        landed = true;
+    }
+    int grabbed = CPU_IsGrabbed(cpu, hmn);
+    if (grabbed && !stc_trial_grabbed)
+        landed = true;
+    stc_trial_grabbed = grabbed;
+    if (!landed)
+        return;
+
+    int move = Trials_MoveClass(hmn_data->state_id);
+    if (stc_trial_seq_n < TRIAL_MAX)
+        stc_trial_seq[stc_trial_seq_n++] = move;
+
+    if (stc_trial_mode != TRIAL_TRY || stc_trial_cleared || stc_trial_target_n <= 0)
+        return;
+    if (move != stc_trial_target[stc_trial_progress])
+        return;
+    stc_trial_progress++;
+    if (stc_trial_progress == stc_trial_target_n) {
+        stc_trial_cleared = true;
+        SFX_PlayCommon(1);
+        Trials_Announce(MSGCOLOR_GREEN);
+    } else {
+        Trials_Announce(MSGCOLOR_WHITE);
+    }
+}
+
+void Trials_ChangeMode(GOBJ *menu_gobj, int value)
+{
+    if (rec_state->is_exist != 1) {
+        event_vars->Message_Display(OSD_Miscellaneous, 0, MSGCOLOR_RED,
+                                    "Trials need a recording -\nimport one from Melee Lab");
+        LabOptions_Trials[OPTTRIAL_MODE].val = TRIAL_OFF;
+        stc_trial_mode = TRIAL_OFF;
+        return;
+    }
+    if (value != TRIAL_OFF && stc_trial_mode == TRIAL_OFF)
+        stc_trial_target_n = -1;         // a fresh start learns the demo again
+    stc_trial_mode = value;
+    if (value == TRIAL_OFF)
+        return;
+
+    // both loop the moment: restore once the recording(s) playing run out
+    LabOptions_Record[OPTREC_HMNMODE].val = value == TRIAL_DEMO ? RECMODE_HMN_PLAYBACK : RECMODE_HMN_OFF;
+    LabOptions_Record[OPTREC_CPUMODE].val = RECMODE_CPU_PLAYBACK;
+    LabOptions_Record[OPTREC_HMNSLOT].val = 1;
+    LabOptions_Record[OPTREC_CPUSLOT].val = 1;
+    Record_ChangeMode_Common();
+    LabOptions_Record[OPTREC_LOOP].val = 0;
+    LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_PLAYBACK_END;
+    Record_LoadSavestate(rec_state);
+    if (value == TRIAL_TRY)
+        Trials_Announce(MSGCOLOR_WHITE);
+}
+
+void Trials_Restart(GOBJ *menu_gobj)
+{
+    if (rec_state->is_exist == 1)
+        Record_LoadSavestate(rec_state);
 }
 
 void Snap_CObjThink(GOBJ *gobj)
@@ -7465,6 +7648,8 @@ void Event_Think_LabState_Normal(GOBJ *event) {
     GOBJ *cpu = Fighter_GetGObj(1);
     FighterData *cpu_data = cpu->userdata;
     HSD_Pad *pad = PadGetEngine(hmn_data->pad_index);
+
+    Trials_Think(hmn, cpu);
 
     static int move_timer = 0;
     const int MOVE_THRESHOLD = 10;

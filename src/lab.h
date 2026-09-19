@@ -16,6 +16,7 @@ static EventMenu LabMenu_CharacterRng;
 static EventMenu LabMenu_CPU;
 static EventMenu LabMenu_AdvCounter;
 static EventMenu LabMenu_Record;
+static EventMenu LabMenu_Trials;
 static EventMenu LabMenu_Tech;
 static EventMenu LabMenu_Combo;
 static EventMenu LabMenu_Stage_FOD;
@@ -880,6 +881,7 @@ enum lab_option
     OPTLAB_CPU_OPTIONS,
     OPTLAB_COMBO_OPTIONS,
     OPTLAB_RECORD_OPTIONS,
+    OPTLAB_TRIALS,
     OPTLAB_INFODISP_HMN,
     OPTLAB_INFODISP_CPU,
     OPTLAB_CHAR_RNG,
@@ -918,6 +920,13 @@ static EventOption LabOptions_Main[OPTLAB_COUNT] = {
         .menu = &LabMenu_Record,
         .name = "Recording",
         .desc = {"Record and playback inputs."},
+    },
+    {
+        .kind = OPTKIND_MENU,
+        .menu = &LabMenu_Trials,
+        .name = "Trials",
+        .desc = {"Watch a recorded moment played out, then",
+                 "land the same moves in the same order."},
     },
     {
         .kind = OPTKIND_MENU,
@@ -3551,6 +3560,64 @@ static EventMenu LabMenu_Record = {
     .option_num = sizeof(LabOptions_Record) / sizeof(EventOption),
     .options = LabOptions_Record,
 };
+
+// TRIALS MENU ----------------------------------------------------------------
+// Melee Lab edition. A recording imported from Melee Lab is a moment from a real
+// game: the savestate is the position, the recordings are what happened next -
+// or what Phillip did instead. Watch Demo plays both recordings on a loop; the
+// moves the human side lands in it become the checklist. Try It gives you the
+// human side against the CPU's recording, and ticks the checklist off as the
+// same moves land in the same order (other hits in between are fine).
+
+enum lab_trials_option
+{
+    OPTTRIAL_MODE,
+    OPTTRIAL_RESTART,
+
+    OPTTRIAL_COUNT
+};
+
+enum lab_trial_mode
+{
+    TRIAL_OFF,
+    TRIAL_DEMO,
+    TRIAL_TRY,
+
+    TRIAL_MODE_COUNT
+};
+
+static const char *LabValues_TrialMode[] = {"Off", "Watch Demo", "Try It"};
+
+void Trials_ChangeMode(GOBJ *menu_gobj, int value);
+void Trials_Restart(GOBJ *menu_gobj);
+void Trials_Think(GOBJ *hmn, GOBJ *cpu);
+void Trials_OnRestore(void);
+
+static EventOption LabOptions_Trials[OPTTRIAL_COUNT] = {
+    {
+        .kind = OPTKIND_STRING,
+        .name = "Trial",
+        .desc = {"Watch Demo: both recordings play, looping.",
+                 "Try It: you play, the CPU plays its recording.",
+                 "Watch the demo through once before trying."},
+        .values = LabValues_TrialMode,
+        .value_num = countof(LabValues_TrialMode),
+        .OnChange = Trials_ChangeMode,
+    },
+    {
+        .kind = OPTKIND_FUNC,
+        .name = "Restart",
+        .desc = {"Back to the start of the moment."},
+        .OnSelect = Trials_Restart,
+    },
+};
+
+static EventMenu LabMenu_Trials = {
+    .name = "Trials",
+    .option_num = countof(LabOptions_Trials),
+    .options = LabOptions_Trials,
+};
+
 
 // SLOT MANAGEMENT MENU --------------------------------------------------------------
 
