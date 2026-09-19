@@ -6,8 +6,10 @@
 #include "savestate.h"
 #include <stdint.h>
 
-#define TM_VERSSHORT "TM-CE v1.4 20DK"
-#define TM_VERSLONG "TM Community Edition v1.4 20DK"
+// the edition's name - rename it here and it changes everywhere it shows
+#define TM_EDITION "Melee Lab"
+#define TM_VERSSHORT "TM-CE v1.4 20DK " TM_EDITION
+#define TM_VERSLONG "TM Community Edition v1.4 20DK - " TM_EDITION " Edition"
 #define EVENT_DATASIZE 512
 #define TM_FUNC -(50 * 4)
 

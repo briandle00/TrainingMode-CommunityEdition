@@ -1,6 +1,13 @@
 # Personal changes
 
-A personal fork of TM-CE. This branch is `master` plus everything below.
+A personal fork of TM-CE. `personal` is `master` plus everything below;
+`melee-lab` is `personal` plus the Melee Lab edition section.
+
+## Melee Lab edition
+
+The build that works with Melee Lab (the replay analysis app). Its name is one
+define, `TM_EDITION` in `src/events.h`, used by both version strings: the
+title screen reads "TM-CE v1.4 20DK Melee Lab".
 
 ## Combo Training (the asm event)
 
