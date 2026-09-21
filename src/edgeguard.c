@@ -9,6 +9,7 @@
 
 static int reset_timer = -1;
 static int edgeguard_timer = 0;
+static int practice_launched = false; // Melee Lab edition: a launch not yet counted
 EventMenu *Event_Menu = &Menu_Main;
 
 static void UpdatePosition(GOBJ *fighter) {
@@ -177,6 +178,7 @@ static void Reset_CPU(GOBJ *cpu, int side_idx, int dmg, float kb_mag, float kb_a
 static void Reset(void) {
     event_vars->Savestate_Load_v1(event_vars->savestate, Savestate_Silent);
     edgeguard_timer = 0;
+    practice_launched = true;
 
     for (int ply = 0; ply < 2; ++ply) {
         MatchHUDElement *hud = &stc_matchhud->element_data[ply];
@@ -184,7 +186,9 @@ static void Reset(void) {
             Match_CreateHUD(ply);
     }
 
-    int side_idx = HSD_Randi(2);
+    // Melee Lab edition: a fixed side, or either (side_idx 0 is the left ledge)
+    int side_opt = Options_Main[OPT_MAIN_SIDE].val;
+    int side_idx = side_opt == SIDE_RANDOM ? HSD_Randi(2) : side_opt - SIDE_LEFT;
     KBValues vals = HitStrength_KBRange[Options_Main[OPT_MAIN_HITSTRENGTH].val];
     float kb_mag = vals.mag_min + (vals.mag_max - vals.mag_min) * HSD_Randf();
     float kb_angle = vals.ang_min + (vals.ang_max - vals.ang_min) * HSD_Randf();
@@ -333,6 +337,11 @@ void Event_Think(GOBJ *menu) {
         )
     ) {
         reset_timer = RESET_DELAY;
+        // Melee Lab edition: each launch is an attempt, a pass if the CPU died
+        // (and you didn't) before it could recover. D-Pad left's reset isn't one.
+        if (practice_launched)
+            event_vars->Practice_Attempt(cpu_data->flags.dead && !hmn_data->flags.dead, 0, 0);
+        practice_launched = false;
     }
     
     HSD_Pad *pad = PadGetMaster(hmn_data->pad_index);

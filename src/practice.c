@@ -10,6 +10,18 @@
 // Nothing happens unless the request file is on the card: started from the
 // menus, this edition behaves exactly as before.
 
+// the file is the structs: hold them to the offsets CHANGES.md gives
+_Static_assert(sizeof(PracticeRequest) == 0x38, "request header");
+_Static_assert(sizeof(PracticeRow) == 0x40, "results row");
+_Static_assert(offsetof(PracticeFile, res) == 0x100, "results");
+_Static_assert(offsetof(PracticeResults, version) == 0x18, "results version");
+_Static_assert(offsetof(PracticeResults, rows) == 0x20, "results rows");
+_Static_assert(sizeof(PracticeStep) == 0x40, "step");
+_Static_assert(sizeof(PracticeOption) == 0x60, "option");
+_Static_assert(offsetof(PracticeFile, steps) == PRACTICE_STEPS_AT, "steps");
+_Static_assert(offsetof(PracticeFile, options) == PRACTICE_OPTIONS_AT, "options");
+_Static_assert(sizeof(PracticeFile) == PRACTICE_SIZE, "one card block");
+
 // Event Mode's major scene (Scene.EventMode in ASM/Globals.s). Its first minor
 // is the CSS; the event select screen is part of the main menu.
 #define PRACTICE_MAJOR_EVENT 0x2B
@@ -22,6 +34,22 @@ static s8 *stc_onload_slot = R13_OFFSET(-0x466F);
 #define ONLOAD_MODE_SHIFT 4
 #define ONLOAD_AUTOSTART 0x40
 
+// Where the Training-type CSS keeps the CPU it last had (Restore Event CPU.asm
+// reads it back when the CSS comes up): character and costume, memcard + 0xD10.
+#define PRACTICE_CPU_BACKUP (0xD10 + 140)
+#define PRACTICE_CPU_COSTUME_BACKUP (0xD10 + 143)
+
+#define PRACTICE_OSD_MISC 15            // OSD_Miscellaneous (osds.h)
+#define PRACTICE_ADVANCE_FRAMES 150     // "Goal reached" on screen before the next step
+#define PRACTICE_CHAR_NUM 26            // external ids 0 (Falcon) .. 25 (Ganondorf)
+#define PRACTICE_OPTIONS_FRAME 1        // the match frame an event's options are set on
+
+// Melee's card save, and the code cache flush the event menu file's loader
+// uses (TRK_flush_cache: "Load eventMenu.dat.asm")
+#define PRACTICE_SAVE_FN 0x8001cc84     // Memcard_SaveIfChanged (MexTK/melee.link)
+#define PRACTICE_PPC_BLR 0x4e800020
+static void (*Practice_FlushCode)(void *start, u32 size) = (void *)0x80328f50;
+
 char *GetEventName(int page, int event);
 int GetPageEventNum(int page);
 int GetPageNum(void);
@@ -31,8 +59,31 @@ static int stc_practice_on = false;     // a request was on the card at boot
 static int stc_practice_dirty = false;  // results not written yet
 static int stc_practice_idle = 0;       // frames nobody has touched a controller
 static int stc_practice_row = -1;       // what is being practised now
-static int stc_practice_css = false;    // pick the event's fighter on the CSS ourselves
 static EventDesc *stc_practice_staged = NULL; // an event whose stage we set, to put back
+
+// What is being played: a routine's step, or the request itself as a step of
+// its own. stc_step is the step's record index, -1 for a plain request.
+static PracticeStep stc_plain;
+static PracticeStep *stc_cur = NULL;
+static int stc_step = -1;
+static int stc_steps_n = 0;
+static u8 stc_order[PRACTICE_STEPS];    // record indexes in the order they're played
+static int stc_order_pos = 0;
+static s16 stc_fileno[PRACTICE_STEPS];  // a trial step's file on the card
+static s16 stc_plain_fileno = -1;
+static int stc_step_page = -1, stc_step_event = -1; // the event its options belong to
+static int stc_advance = -1;            // frames until the next step; -1: not moving on
+static int stc_advance_wait = 0;        // frames spent waiting for the card after that
+
+// set up by a step for the event's CSS, the first time it comes up
+static int stc_css_fighter = false;     // pick your fighter (and stage) and go
+static int stc_css_cpu = false;         // put the CPU on the CSS
+static u8 stc_css_cpu_kind, stc_css_cpu_costume;
+static int stc_css_run_fighter, stc_css_run_cpu; // what the CSS proc under way does
+
+// the match being played
+static int stc_in_lab = false;
+static int stc_obs_kind = -1;           // an asm event being watched (its JumpTableIndex)
 
 // The card library's work area (CARD_WORKAREA_SIZE, 5 blocks) and the file's
 // buffer, both our own. Melee's work area pointer is only set up in some scenes:
@@ -207,13 +258,16 @@ static int Practice_FindFile(int slot, const char *name)
     return -1;
 }
 
-// an event by its menu name ("L-Cancel Training"; the menu's own has a newline)
+// an event by its menu name ("L-Cancel Training"; the menu's own has a newline,
+// and Eggs-ercise's a space before it)
 static int Practice_FindEvent(const char *name, int *page_out, int *event_out)
 {
     for (int page = 0; page <= GetPageNum(); page++) {
         for (int event = 0; event <= GetPageEventNum(page); event++) {
             const char *a = GetEventName(page, event), *b = name;
             while (*a && *a != '\n' && *a == *b) { a++; b++; }
+            while (*a == ' ')
+                a++;
             if ((*a == 0 || *a == '\n') && *b == 0) {
                 *page_out = page;
                 *event_out = event;
@@ -221,6 +275,176 @@ static int Practice_FindEvent(const char *name, int *page_out, int *event_out)
             }
         }
     }
+    return false;
+}
+
+// names, menu paths and values: the parts the host test runs too
+#include "practice_menu.inc"
+
+////////////////////////
+/// The CPU (F1)     ///
+////////////////////////
+
+// external id -> the CSSID_* bit the events' allowed lists use (events.h)
+static const u8 stc_cssid_bit[PRACTICE_CHAR_NUM] = {
+    7,  // 0 Captain Falcon
+    6,  // 1 Donkey Kong
+    10, // 2 Fox
+    22, // 3 Game & Watch
+    13, // 4 Kirby
+    3,  // 5 Bowser
+    16, // 6 Link
+    2,  // 7 Luigi
+    1,  // 8 Mario
+    23, // 9 Marth
+    21, // 10 Mewtwo
+    11, // 11 Ness
+    4,  // 12 Peach
+    19, // 13 Pikachu
+    12, // 14 Ice Climbers
+    20, // 15 Jigglypuff
+    14, // 16 Samus
+    5,  // 17 Yoshi
+    15, // 18 Zelda (and Sheik)
+    15, // 19 Sheik: a Zelda transform on the CSS
+    9,  // 20 Falco
+    17, // 21 Young Link
+    0,  // 22 Dr. Mario
+    24, // 23 Roy
+    18, // 24 Pichu
+    8,  // 25 Ganondorf
+};
+
+// Whether this event takes this CPU. An event that picks its own (Amsah-Tech's
+// Marth) only "takes" the one it already has; one without a CPU takes none; a
+// Training-type CSS takes any its allowed list has.
+static int Practice_CPUAllowed(EventDesc *desc, int cpu)
+{
+    if (cpu < 0 || cpu >= PRACTICE_CHAR_NUM)
+        return false;
+    if (desc->CSSType != SLCHRKIND_TRAINING || desc->cpuKind != -1) {
+        int own = desc->cpuKind;
+        if (own == CKIND_SHEIK)
+            own = CKIND_ZELDA;
+        return own != -1 && own == cpu;
+    }
+    int mask = desc->allowed_characters.cpu;
+    return mask == -1 || (mask & (1 << stc_cssid_bit[cpu])) != 0;
+}
+
+////////////////////////
+/// Steps and boot   ///
+////////////////////////
+
+// A plain request is played as a step of its own
+static void Practice_PlainStep(void)
+{
+    PracticeRequest *req = &stc_practice.req;
+    PracticeStep *s = &stc_plain;
+    memset(s, 0, sizeof(*s));
+    memcpy(s->target, req->target, sizeof(s->target));
+    s->target[sizeof(s->target) - 1] = 0;
+    s->kind = req->kind;
+    s->trial_mode = req->trial_mode;
+    s->next_on_success = req->next_on_success;
+    s->fighter = req->fighter;
+    s->costume = req->costume;
+    s->stage = req->stage;
+    s->cpu = req->version >= 2 ? req->cpu : 0xFF;
+    s->cpu_costume = req->version >= 2 ? req->cpu_costume : 0;
+}
+
+// Point Event Mode at a step: its event picked, the trial handed to the Lab's
+// import screen, or the fighter, stage and CPU readied for the event's CSS.
+// Changes nothing when its trial or event isn't there.
+static int Practice_Setup(PracticeStep *s, int file_no)
+{
+    int page, event;
+    int is_trial = s->kind == PRACTICE_TRIAL;
+    s->target[sizeof(s->target) - 1] = 0;
+    if (is_trial ? file_no < 0 || !Practice_FindEvent("Training Lab", &page, &event)
+                 : s->kind != PRACTICE_EVENT || !Practice_FindEvent(s->target, &page, &event))
+        return false;
+
+    // a stage still set from the last step goes back to asking first
+    if (stc_practice_staged != NULL) {
+        stc_practice_staged->stage = -1;
+        stc_practice_staged = NULL;
+    }
+    stc_css_fighter = false;
+    stc_css_cpu = false;
+
+    if (is_trial) {
+        // the Lab's import screen takes it from here: the same hand-off as a
+        // trial with other fighters (lab_css.c, Trials_AutostartThink)
+        *stc_onload_fileno = file_no;
+        *stc_onload_slot = ONLOAD_AUTOSTART | ((s->trial_mode & 3) << ONLOAD_MODE_SHIFT)
+            | (s->next_on_success ? ONLOAD_GONEXT : 0);
+    } else {
+        EventDesc *desc = GetEventDesc(page, event);
+        if (s->fighter != 0xFF) {
+            stc_memcard->EventBackup.c_kind = s->fighter;
+            stc_memcard->EventBackup.costume = s->costume;
+            stc_css_fighter = true;
+        }
+        // a stage chosen for it skips the stage select, as the Lab's import
+        // does; EventLoad puts the event back to asking
+        if (s->stage != 0xFF && desc->stage == -1) {
+            desc->stage = s->stage;
+            stc_practice_staged = desc;
+        }
+        if (s->cpu != 0xFF) {
+            int cpu = s->cpu == CKIND_SHEIK ? CKIND_ZELDA : s->cpu;
+            if (!Practice_CPUAllowed(desc, cpu)) {
+                stc_practice.res.status |= PRACTICE_CPU_REFUSED;
+            } else if (desc->cpuKind == -1) {
+                stc_css_cpu = true;
+                stc_css_cpu_kind = cpu;
+                stc_css_cpu_costume = s->cpu_costume;
+                // the CSS brings its last CPU back when it comes up: make that
+                // this one. (A restricted list starts on its first CPU instead;
+                // the CSS proc sets it there.)
+                if (desc->allowed_characters.cpu == -1) {
+                    ((u8 *)stc_memcard)[PRACTICE_CPU_BACKUP] = cpu;
+                    ((u8 *)stc_memcard)[PRACTICE_CPU_COSTUME_BACKUP] = s->cpu_costume;
+                }
+            }
+        }
+    }
+    stc_memcard->TM_EventPage = page;
+    stc_memcard->EventBackup.event = event;
+    stc_step_page = page;
+    stc_step_event = event;
+    return true;
+}
+
+// the next playable step from stc_order_pos on; steps that aren't there are
+// marked and passed over
+static int Practice_Begin(void)
+{
+    PracticeResults *res = &stc_practice.res;
+    if (stc_steps_n == 0) {
+        stc_step = -1;
+        stc_cur = &stc_plain;
+        return Practice_Setup(&stc_plain, stc_plain_fileno);
+    }
+    while (stc_order_pos < stc_steps_n) {
+        int i = stc_order[stc_order_pos];
+        PracticeStep *s = &stc_practice.steps[i];
+        if (Practice_Setup(s, stc_fileno[i])) {
+            stc_step = i;
+            stc_cur = s;
+            s->status = PRACTICE_STEP_PLAYING;
+            s->order = stc_order_pos + 1;
+            res->step = i;
+            return true;
+        }
+        s->status = PRACTICE_STEP_NOTFOUND;
+        stc_order_pos++;
+    }
+    stc_step = -1;
+    stc_cur = NULL;
+    res->step = 0xFF;
     return false;
 }
 
@@ -232,11 +456,21 @@ void Practice_Boot(void)
     if (!Practice_Mount(0))
         return;
     int read = Practice_Transfer(false);
-    int file_no = -1;
     PracticeRequest *req = &stc_practice.req;
     int valid = read && strncmp(req->magic, "MLP1", 4) == 0;
-    if (valid && req->kind == PRACTICE_TRIAL)
-        file_no = Practice_FindFile(0, req->target);
+    if (valid) {
+        // every trial the request names, found while the card is mounted
+        Practice_PlainStep();
+        stc_plain_fileno = stc_plain.kind == PRACTICE_TRIAL ? Practice_FindFile(0, stc_plain.target) : -1;
+        stc_steps_n = req->version >= 2 ? req->steps_n : 0;
+        if (stc_steps_n > PRACTICE_STEPS)
+            stc_steps_n = PRACTICE_STEPS;
+        for (int i = 0; i < stc_steps_n; i++) {
+            PracticeStep *s = &stc_practice.steps[i];
+            s->target[sizeof(s->target) - 1] = 0;
+            stc_fileno[i] = s->kind == PRACTICE_TRIAL ? Practice_FindFile(0, s->target) : -1;
+        }
+    }
     Practice_Unmount(0);
     if (!valid)
         return;
@@ -246,34 +480,36 @@ void Practice_Boot(void)
     memset(res, 0, sizeof(*res));
     memcpy(res->magic, "MLR1", 4);
     res->id = req->id;
-
-    int page, event;
-    int found = false;
-    if (req->kind == PRACTICE_TRIAL && file_no >= 0 && Practice_FindEvent("Training Lab", &page, &event)) {
-        // the Lab's import screen takes it from here: the same hand-off as a
-        // trial with other fighters (lab_css.c, Trials_AutostartThink)
-        *stc_onload_fileno = file_no;
-        *stc_onload_slot = ONLOAD_AUTOSTART | ((req->trial_mode & 3) << ONLOAD_MODE_SHIFT)
-            | (req->next_on_success ? ONLOAD_GONEXT : 0);
-        found = true;
-    } else if (req->kind == PRACTICE_EVENT && Practice_FindEvent(req->target, &page, &event)) {
-        EventDesc *desc = GetEventDesc(page, event);
-        if (req->fighter != 0xFF) {
-            stc_memcard->EventBackup.c_kind = req->fighter;
-            stc_memcard->EventBackup.costume = req->costume;
-            stc_practice_css = true;
+    res->version = PRACTICE_VERSION;
+    res->step = 0xFF;
+    if (req->version >= 2) {
+        // what TM-CE fills in starts clean
+        for (int i = 0; i < PRACTICE_STEPS; i++) {
+            stc_practice.steps[i].status = PRACTICE_STEP_WAITING;
+            stc_practice.steps[i].order = 0;
         }
-        // a stage chosen for it skips the stage select, as the Lab's import
-        // does; EventLoad puts the event back to asking
-        if (req->stage != 0xFF && desc->stage == -1) {
-            desc->stage = req->stage;
-            stc_practice_staged = desc;
-        }
-        found = true;
+        for (int i = 0; i < PRACTICE_OPTIONS; i++)
+            stc_practice.options[i].result = PRACTICE_OPT_PENDING;
     }
+
+    // the routine's order: as written, or shuffled (the boot RNG is the same
+    // every boot, so the card's clock and the request id seed this one)
+    for (int i = 0; i < stc_steps_n; i++)
+        stc_order[i] = i;
+    if (stc_steps_n > 1 && (req->routine_flags & PRACTICE_ROUTINE_SHUFFLE)) {
+        u32 seed = req->id ^ (u32)OSGetTick();
+        for (int i = stc_steps_n - 1; i > 0; i--) {
+            seed = seed * 1664525u + 1013904223u;
+            int j = (seed >> 16) % (i + 1);
+            u8 t = stc_order[i];
+            stc_order[i] = stc_order[j];
+            stc_order[j] = t;
+        }
+    }
+    stc_order_pos = 0;
+
+    int found = Practice_Begin();
     if (found) {
-        stc_memcard->TM_EventPage = page;
-        stc_memcard->EventBackup.event = event;
         Scene_SetNextMajor(PRACTICE_MAJOR_EVENT);
         res->status |= PRACTICE_BOOTED;
     } else {
@@ -285,7 +521,8 @@ void Practice_Boot(void)
     TMLOG("practice: boot, target found %d\n", found);
 }
 
-// on the event's CSS: pick the fighter and go, as pressing Start would
+// on the event's CSS: the CPU, and your fighter - then go, as pressing Start
+// would. Without a fighter in the request the CSS is left for you.
 static void Practice_CSSThink(GOBJ *gobj)
 {
     static int wait = 0;
@@ -294,87 +531,167 @@ static void Practice_CSSThink(GOBJ *gobj)
     wait = 0;
     GObj_Destroy(gobj);
 
-    PracticeRequest *req = &stc_practice.req;
+    PracticeStep *s = stc_cur;
     VSMinorData *css = *stc_css_minorscene;
     Preload *preload = Preload_GetTable();
-    css->vs_data.match_init.playerData[0].c_kind = req->fighter;
-    css->vs_data.match_init.playerData[0].costume = req->costume;
-    preload->queued.fighters[0].kind = req->fighter;
-    preload->queued.fighters[0].costume = req->costume;
-    if (req->stage != 0xFF) {
-        css->vs_data.match_init.stage = req->stage;
-        preload->queued.stage = req->stage;
+    if (stc_css_run_cpu) {
+        css->vs_data.match_init.playerData[1].c_kind = stc_css_cpu_kind;
+        css->vs_data.match_init.playerData[1].costume = stc_css_cpu_costume;
+        preload->queued.fighters[1].kind = stc_css_cpu_kind;
+        preload->queued.fighters[1].costume = stc_css_cpu_costume;
+    }
+    if (!stc_css_run_fighter || s == NULL) {
+        Preload_Update();
+        return;
+    }
+    css->vs_data.match_init.playerData[0].c_kind = s->fighter;
+    css->vs_data.match_init.playerData[0].costume = s->costume;
+    preload->queued.fighters[0].kind = s->fighter;
+    preload->queued.fighters[0].costume = s->costume;
+    if (s->stage != 0xFF) {
+        css->vs_data.match_init.stage = s->stage;
+        preload->queued.stage = s->stage;
+        // the stage select is skipped for an event with a stage of its own:
+        // the Lab's CSS puts its own back to "ask" as it comes up, after boot
+        // set it, so it is set (again) here
+        EventDesc *desc = GetEventDesc(stc_memcard->TM_EventPage, stc_memcard->EventBackup.event);
+        if (desc->stage == -1) {
+            desc->stage = s->stage;
+            stc_practice_staged = desc;
+        }
     }
     Preload_Update();
     *stc_css_exitkind = 1;
 }
 
-void Practice_SceneChange(void)
+////////////////////////
+/// Counting (F3)    ///
+////////////////////////
+
+// the row tag for what is played now: the step's record index + 1
+static u32 Practice_Tag(void)
 {
-    if (!stc_practice_on)
-        return;
-    // where the game got to, written with the next save. Not written here: the
-    // card never answers in the middle of a scene change (the game hung on it)
-    stc_practice.res.scene = (stc_scene_info->major_curr << 8) | stc_scene_info->minor_curr;
-    stc_practice_dirty = true;
-    if (!stc_practice_css)
-        return;
-    if (stc_scene_info->major_curr != PRACTICE_MAJOR_EVENT || stc_scene_info->minor_curr != 0)
-        return;
-    stc_practice_css = false;     // the first time only: the CSS is yours after that
-    GOBJ *gobj = GObj_Create(0, 0, 0);
-    GObj_AddProc(gobj, Practice_CSSThink, 8);
+    return stc_step >= 0 ? (u32)stc_step + 1 : 0;
 }
 
-void Practice_EventLoad(EventDesc *desc)
+// the row for this name (in this step), made if it is new; -1 when full
+static int Practice_RowIndex(const char *name)
 {
-    if (stc_practice_staged != NULL) {
-        stc_practice_staged->stage = -1;
-        stc_practice_staged = NULL;
-    }
-    // the Lab's rows are its trials (Trials_Begin names them)
-    if (strncmp(desc->eventFile, "lab", 4) != 0)
-        Practice_Row(desc->eventName);
-    else
-        stc_practice_row = -1;
-}
-
-// the row for this name, made if it is new
-void Practice_Row(const char *name)
-{
-    if (!stc_practice_on)
-        return;
     char clean[32];
     int n = 0;
     while (name[n] && name[n] != '\n' && n < 31) {
         clean[n] = name[n];
         n++;
     }
+    while (n > 0 && clean[n - 1] == ' ')
+        n--;                      // "Eggs-ercise " is Eggs-ercise
     clean[n] = 0;
     PracticeResults *res = &stc_practice.res;
+    u32 tag = Practice_Tag();
     for (u32 i = 0; i < res->rows_n; i++) {
-        if (strncmp(res->rows[i].name, clean, sizeof(clean)) == 0) {
-            stc_practice_row = i;
-            return;
-        }
+        if (res->rows[i].step == tag && strncmp(res->rows[i].name, clean, sizeof(clean)) == 0)
+            return i;
     }
-    if (res->rows_n >= PRACTICE_ROWS) {
-        stc_practice_row = -1;    // full: stop counting rather than overwrite
-        return;
-    }
+    if (res->rows_n >= PRACTICE_ROWS)
+        return -1;                // full: stop counting rather than overwrite
     PracticeRow *row = &res->rows[res->rows_n];
     memset(row, 0, sizeof(*row));
     memcpy(row->name, clean, sizeof(clean));
-    stc_practice_row = res->rows_n++;
+    row->step = tag;
     // worth a write by itself: Melee Lab can tell "it opened" from "it never got there"
     stc_practice_dirty = true;
+    return res->rows_n++;
 }
 
-void Practice_Attempt(int passed, int progress, int goal)
+void Practice_Row(const char *name)
 {
-    if (!stc_practice_on || stc_practice_row < 0)
+    if (!stc_practice_on)
         return;
-    PracticeRow *row = &stc_practice.res.rows[stc_practice_row];
+    stc_practice_row = Practice_RowIndex(name);
+}
+
+static void Practice_Message(int color, const char *format, const char *arg)
+{
+    Message_Display(PRACTICE_OSD_MISC, MSGQUEUE_GENERAL, color, (char *)format, arg);
+}
+
+// A routine's step reached its goal: say so, and move on in a moment. Goals
+// count every row played in the step (a trial set's trials, the Lab's timing
+// rows as well as the Lab's own).
+static void Practice_CheckGoal(void)
+{
+    if (stc_step < 0 || stc_advance >= 0)
+        return;
+    PracticeStep *s = &stc_practice.steps[stc_step];
+    if (s->status != PRACTICE_STEP_PLAYING || s->goal_kind == PRACTICE_GOAL_NONE || s->goal == 0)
+        return;
+    PracticeResults *res = &stc_practice.res;
+    u32 have = 0;
+    for (u32 i = 0; i < res->rows_n; i++) {
+        PracticeRow *row = &res->rows[i];
+        if (row->step != Practice_Tag())
+            continue;
+        switch (s->goal_kind)
+        {
+        case PRACTICE_GOAL_PASSES: have += row->passes; break;
+        case PRACTICE_GOAL_ATTEMPTS: have += row->attempts; break;
+        case PRACTICE_GOAL_SECONDS: have += row->frames / 60; break;
+        case PRACTICE_GOAL_STREAK: if (row->best_streak > have) have = row->best_streak; break;
+        case PRACTICE_GOAL_PROGRESS: if (row->best_progress > have) have = row->best_progress; break;
+        }
+    }
+    if (have < s->goal)
+        return;
+    s->status = PRACTICE_STEP_REACHED;
+    res->steps_done++;
+    stc_practice_dirty = true;
+    if (stc_order_pos + 1 >= stc_steps_n) {
+        res->status |= PRACTICE_ROUTINE_DONE;
+        Practice_Message(MSGCOLOR_GREEN, "Goal reached\nRoutine done!%s", "");
+    } else {
+        PracticeStep *next = &stc_practice.steps[stc_order[stc_order_pos + 1]];
+        Practice_Message(MSGCOLOR_GREEN, "Goal reached\nNext: %s\nA on the next screen",
+                         next->kind == PRACTICE_TRIAL ? "a trial" : next->target);
+        stc_advance = PRACTICE_ADVANCE_FRAMES;
+        stc_advance_wait = 0;
+    }
+    Practice_Save();
+}
+
+// The next step, readied for its CSS: false when none of the rest is there.
+// Leaving a match - ours or the event ending it - comes back to the event
+// select screen with the next event picked; A there opens its CSS, which picks
+// and starts it by itself. (Nothing of ours runs on that screen to press it:
+// neither a proc made at the scene change nor its borrowed think ran there.)
+static int Practice_NextSetup(void)
+{
+    stc_advance = -1;
+    stc_order_pos++;
+    stc_practice_dirty = true;
+    if (!Practice_Begin()) {
+        stc_practice.res.status |= PRACTICE_ROUTINE_DONE;
+        return false;
+    }
+    return true;
+}
+
+static void Practice_NextStep(void)
+{
+    if (!Practice_NextSetup()) {
+        Practice_Message(MSGCOLOR_WHITE, "Routine done!%s", "");
+        return;
+    }
+    // leave the match the way the events' Exit does
+    memset(event_vars->rng, 0, sizeof(*event_vars->rng));
+    stc_match->state = 3;
+    Match_EndVS();
+}
+
+static void Practice_AttemptRow(int row_i, int passed, int progress, int goal)
+{
+    if (!stc_practice_on || row_i < 0)
+        return;
+    PracticeRow *row = &stc_practice.res.rows[row_i];
     row->attempts++;
     if (passed) {
         row->passes++;
@@ -389,6 +706,54 @@ void Practice_Attempt(int passed, int progress, int goal)
     if (goal > 0)
         row->goal = goal;
     stc_practice_dirty = true;
+    Practice_CheckGoal();
+}
+
+void Practice_Attempt(int passed, int progress, int goal)
+{
+    Practice_AttemptRow(stc_practice_row, passed, progress, goal);
+}
+
+// a timing pass is at most this many frames late
+int Practice_LateFrames(void)
+{
+    return stc_practice.req.version >= 2 ? stc_practice.req.late_frames : PRACTICE_LATE_V1;
+}
+
+// The Lab's timing overlays, counted off the message they put on screen: all
+// three print "Frame N" with frame 1 the first frame you could have, so N - 1
+// is how late it was. Each gets a row of its own, next to the Lab's.
+static const struct { const char *prefix; const char *row; } stc_osd_counts[] = {
+    { "Act OoWait\n", "Training Lab: Act OoLag" },       // the Act OoLag toggle
+    { "Act OoAutocancel\n", "Training Lab: Act OoLag" }, // (the same toggle)
+    { "Fastfall\n", "Training Lab: Fastfall Timing" },
+    { "Act OoHitstun\n", "Training Lab: Act OoHitstun" },
+};
+
+int Practice_OSDKind(const char *format)
+{
+    if (!stc_practice_on || !stc_in_lab || format == NULL)
+        return -1;
+    for (u32 i = 0; i < countof(stc_osd_counts); i++) {
+        const char *p = stc_osd_counts[i].prefix;
+        if (strncmp(format, p, strlen(p)) == 0)
+            return i;
+    }
+    return -1;
+}
+
+void Practice_OSDMessage(int queue_num, int kind, int value)
+{
+    if (kind < 0 || kind >= (int)countof(stc_osd_counts))
+        return;
+    GOBJ *hmn = Fighter_GetGObj(0);
+    if (hmn == NULL || ((FighterData *)hmn->userdata)->ply != queue_num)
+        return;                   // the CPU's own overlay
+    int late = value - 1;
+    if (late < 0)
+        late = 0;
+    int n = Practice_LateFrames();
+    Practice_AttemptRow(Practice_RowIndex(stc_osd_counts[kind].row), late <= n, 0, n);
 }
 
 // write now, without waiting for a quiet moment (a trial's clear)
@@ -398,6 +763,23 @@ void Practice_Save(void)
         Practice_WriteStart();
 }
 
+// Write now and wait for it: for a count made as the match ends on the same
+// frame (Shined Blind's), which a write one step a frame wouldn't finish -
+// and outside a match nothing of ours writes. A write already under way is
+// finished first. The game stands still for the card's time (a third of a
+// second), at a moment it is ending anyway.
+static void Practice_SaveNow(void)
+{
+    if (!stc_practice_on)
+        return;
+    while (stc_pw_state != PW_IDLE) {
+        while (!stc_pw_done)
+            blr2();
+        Practice_WriteStep();
+    }
+    Practice_WriteNow();
+}
+
 // a frame of play (the match timer's proc, which pausing stops)
 void Practice_Tick(void)
 {
@@ -405,8 +787,355 @@ void Practice_Tick(void)
         return;
     // time played is worth keeping current too, but not worth more than a
     // write every ten seconds
-    if (++stc_practice.res.rows[stc_practice_row].frames % 600 == 0)
+    PracticeRow *row = &stc_practice.res.rows[stc_practice_row];
+    if (++row->frames % 600 == 0)
         stc_practice_dirty = true;
+    if (row->frames % 60 == 0)
+        Practice_CheckGoal();
+}
+
+////////////////////////
+/// Options (F2)     ///
+////////////////////////
+
+// Set one option as picking it in the menu does (EventMenu_ChangeOptionVal,
+// minus redrawing a menu that isn't open): the value, then its OnChange.
+static int Practice_SetOption(EventMenu *menu, PracticeOption *po)
+{
+    po->path[sizeof(po->path) - 1] = 0;
+    po->value[sizeof(po->value) - 1] = 0;
+    EventOption *o = Practice_FindOption(menu, po->path, 0);
+    if (o == NULL)
+        return PRACTICE_OPT_NO_OPTION;
+    int val = 0;
+    int result = Practice_OptionValue(o, po->value, &val);
+    if (result != PRACTICE_OPT_SET)
+        return result;
+    o->val_prev = o->val;
+    o->val = val;
+    if (o->OnChange)
+        o->OnChange(event_vars->menu_gobj, val);
+    return PRACTICE_OPT_SET;
+}
+
+// The step's options, into the event that has just loaded - if it is the
+// step's event (wander off to another and it's left alone). An event file is
+// loaded fresh every match, so this runs every time the event loads.
+static void Practice_ApplyOptions(EventMenu *menu)
+{
+    PracticeRequest *req = &stc_practice.req;
+    if (req->version < 2 || req->options_n == 0 || stc_cur == NULL)
+        return;
+    if (stc_memcard->TM_EventPage != stc_step_page || stc_memcard->EventBackup.event != stc_step_event)
+        return;
+    int want = stc_step >= 0 ? stc_step : 0;
+    int n = req->options_n < PRACTICE_OPTIONS ? req->options_n : PRACTICE_OPTIONS;
+    // Melee's own card save is held off while they are set, and "changed" put
+    // back after: the Lab's OSD toggles save the card from their OnChange, and
+    // in a session this boots, Melee's save crashes (an invalid read in the
+    // OS's memcpy) - from the load, the first frame, two seconds in, from any
+    // caller (CHANGES.md, "Things that went wrong"). The first instruction of
+    // Memcard_SaveIfChanged is a blr meanwhile; the toggles still take, only
+    // Melee's save file doesn't get them (the request sets them every time).
+    u32 *save_fn = (u32 *)PRACTICE_SAVE_FN;
+    u32 save_first = *save_fn;
+    int memcard_changed = stc_memcard_state->memcard_changed;
+    *save_fn = PRACTICE_PPC_BLR;
+    Practice_FlushCode(save_fn, 4);
+    for (int i = 0; i < n; i++) {
+        PracticeOption *po = &stc_practice.options[i];
+        if (po->step != want)
+            continue;
+        po->result = menu ? Practice_SetOption(menu, po) : PRACTICE_OPT_NO_MENU;
+        if (po->result != PRACTICE_OPT_SET)
+            stc_practice.res.status |= PRACTICE_OPTION_FAILED;
+    }
+    *save_fn = save_first;
+    Practice_FlushCode(save_fn, 4);
+    stc_memcard_state->memcard_changed = memcard_changed;
+    stc_practice_dirty = true;
+}
+
+////////////////////////
+/// Scenes and match ///
+////////////////////////
+
+// the asm events have no C of their own to count with: watch the fighters
+static void Practice_WatchThink(GOBJ *gobj);
+
+void Practice_EventLoad(EventDesc *desc)
+{
+    if (stc_practice_staged != NULL) {
+        stc_practice_staged->stage = -1;
+        stc_practice_staged = NULL;
+    }
+    stc_in_lab = desc->eventFile != NULL && strncmp(desc->eventFile, "lab", 4) == 0;
+    // the Lab's rows are its trials when it opened for one (Trials_Begin names
+    // them); otherwise every event, the Lab too, is a row of its own
+    if (stc_in_lab && stc_cur != NULL && stc_cur->kind == PRACTICE_TRIAL)
+        stc_practice_row = -1;
+    else
+        Practice_Row(desc->eventName);
+}
+
+// After the event's own init, menu and all (EventLoad): the options are set
+// on the match's first frame (PRACTICE_OPTIONS_FRAME), from EventUpdate - which
+// runs before the event's think, so Edgeguard's first launch (on that frame)
+// already has them - and not while our own write has the card.
+static EventMenu *stc_options_menu = NULL;
+static int stc_options_due = false;
+
+void Practice_EventReady(EventMenu *menu)
+{
+    if (!stc_practice_on)
+        return;
+    stc_options_menu = menu;
+    stc_options_due = true;
+}
+
+////////////////////////
+/// Asm event watch  ///
+////////////////////////
+
+// Per match. Amsah-Tech and Ledgetech: a hit opens an attempt, a tech closes it
+// as a pass, landing without one (or anything else) as a miss. Shined Blind:
+// shines in a run. Reversal: how late you act out of shield. Combo Training:
+// hits in a combo, and whether it killed.
+static int stc_w_prev_state = -1;
+static int stc_w_prev_hitstun = 0;
+static float stc_w_prev_percent = 0;
+static int stc_w_open = false;
+static int stc_w_frames = 0;
+static int stc_w_count = 0;
+static int stc_w_best = 0;
+
+// the match timer, as the asm events read it (MatchInfo_LoadSeconds and
+// MatchInfo_LoadSubSeconds in ASM/Globals.s)
+static int (*MatchInfo_LoadSeconds)(void) = (void *)0x8016aeec;
+static int (*MatchInfo_LoadSubSeconds)(void) = (void *)0x8016aefc;
+
+enum { OOS_IDLE, OOS_STUN, OOS_WAIT };
+
+static int Practice_InDamage(int st)
+{
+    return (st >= ASID_DAMAGEHI1 && st <= ASID_DAMAGEFLYROLL) || st == ASID_DAMAGEFALL;
+}
+
+static int Practice_IsTech(int st)
+{
+    return st >= ASID_PASSIVE && st <= ASID_PASSIVECEIL;
+}
+
+// hit, knocked down, grabbed or thrown: the victim of a combo can't get out yet
+static int Practice_Stuck(FighterData *d)
+{
+    int st = d->state_id;
+    return d->flags.hitstun || d->flags.hitlag || Practice_InDamage(st)
+        || (st >= ASID_DOWNBOUNDU && st <= ASID_DOWNSPOTD) || Practice_IsTech(st)
+        || (st >= ASID_CAPTUREPULLEDHI && st <= ASID_CAPTUREJUMP)
+        || (st >= ASID_THROWNF && st <= ASID_THROWNLWWOMEN)
+        || (st >= ASID_THROWNFF && st <= ASID_THROWNFLW);
+}
+
+static void Practice_WatchTech(FighterData *h)
+{
+    int st = h->state_id;
+    int hitstun = h->flags.hitstun;
+    if (!stc_w_open) {
+        if (hitstun && !stc_w_prev_hitstun) {
+            stc_w_open = true;
+            stc_w_frames = 0;
+        }
+    } else {
+        stc_w_frames++;
+        if (Practice_IsTech(st)) {
+            Practice_Attempt(true, 0, 0);
+            stc_w_open = false;
+        } else if (st == ASID_DOWNBOUNDU || st == ASID_DOWNBOUNDD || h->flags.dead
+                || stc_w_frames > 300
+                || (!hitstun && !h->flags.hitlag && !Practice_InDamage(st))) {
+            Practice_Attempt(false, 0, 0);
+            stc_w_open = false;
+        }
+    }
+    stc_w_prev_hitstun = hitstun;
+}
+
+static void Practice_WatchShine(FighterData *h)
+{
+    // Fox's and Falco's shine on the ground and in the air, from its first
+    // frame, as the event scores it
+    int st = h->state_id;
+    if ((st == 0x168 || st == 0x16D) && st != stc_w_prev_state)
+        stc_w_count++;
+    // The run ends where the event ends it (MultishineThink: no seconds left,
+    // subseconds 59), the match with it. For Shined Blind this proc runs just
+    // before the event's think (Practice_MatchStart), so it sees that frame -
+    // a count made after it would never reach the card: writes happen in a
+    // match, and this one goes back to the event select screen.
+    if (!stc_w_open && MatchInfo_LoadSeconds() == 0 && MatchInfo_LoadSubSeconds() == 59) {
+        stc_w_open = true;        // counted
+        Practice_Attempt(stc_w_count > 0 && stc_w_count >= stc_w_best, stc_w_count, stc_w_best);
+        Practice_SaveNow();
+    }
+}
+
+static void Practice_WatchOoS(FighterData *h)
+{
+    int st = h->state_id;
+    int n = Practice_LateFrames();
+    switch (stc_w_open)
+    {
+    case OOS_IDLE:
+        if (st == ASID_GUARDSETOFF)
+            stc_w_open = OOS_STUN;
+        break;
+    case OOS_STUN:
+        if (st == ASID_GUARDSETOFF)
+            break;
+        stc_w_frames = 0;         // the first frame you could act
+        stc_w_open = OOS_WAIT;
+        __attribute__((fallthrough)); // this frame is judged too
+    case OOS_WAIT:
+        if (st == ASID_GUARDSETOFF) {
+            stc_w_open = OOS_STUN; // hit again before acting
+        } else if (h->flags.hitstun || h->flags.dead || Practice_InDamage(st)) {
+            Practice_Attempt(false, 0, n);
+            stc_w_open = OOS_IDLE;
+        } else if (st == ASID_GUARDON || st == ASID_GUARD || st == ASID_GUARDOFF
+                || st == ASID_GUARDREFLECT) {
+            if (++stc_w_frames > 60) {
+                Practice_Attempt(false, 0, n);
+                stc_w_open = OOS_IDLE;
+            }
+        } else {
+            Practice_Attempt(stc_w_frames <= n, 0, n);
+            stc_w_open = OOS_IDLE;
+        }
+        break;
+    }
+}
+
+static void Practice_WatchCombo(FighterData *c)
+{
+    float pct = c->dmg.percent;
+    int st = c->state_id;
+    int grabbed = (st >= ASID_CAPTUREPULLEDHI && st <= ASID_CAPTUREJUMP)
+        || (st >= ASID_THROWNF && st <= ASID_THROWNLWWOMEN)
+        || (st >= ASID_THROWNFF && st <= ASID_THROWNFLW);
+    // a hit adds damage and leaves them in hitlag, hitstun or a grab (the
+    // event's own percent buttons only add damage)
+    int hit = pct > stc_w_prev_percent + 0.01f
+        && (c->flags.hitlag || c->flags.hitstun || Practice_InDamage(st) || grabbed);
+    if (!stc_w_open) {
+        if (hit) {
+            stc_w_open = true;
+            stc_w_count = 1;
+        }
+    } else if (c->flags.dead) {
+        Practice_Attempt(true, stc_w_count, 0);
+        stc_w_open = false;
+    } else if (pct < stc_w_prev_percent - 0.01f) {
+        Practice_Attempt(false, stc_w_count, 0); // put back to a saved position
+        stc_w_open = false;
+    } else if (hit) {
+        stc_w_count++;
+    } else if (!Practice_Stuck(c)) {
+        Practice_Attempt(false, stc_w_count, 0);
+        stc_w_open = false;
+    }
+    stc_w_prev_percent = pct;
+}
+
+static void Practice_WatchThink(GOBJ *gobj)
+{
+    Practice_Tick();
+    Practice_Update();
+    GOBJ *hmn = Fighter_GetGObj(0);
+    GOBJ *cpu = Fighter_GetGObj(1);
+    FighterData *h = hmn ? hmn->userdata : NULL;
+    FighterData *c = cpu ? cpu->userdata : NULL;
+    if (h == NULL)
+        return;
+    switch (stc_obs_kind)
+    {
+    case JUMP_AMSAHTECH:
+    case JUMP_LEDGETECH:
+        Practice_WatchTech(h);
+        break;
+    case JUMP_MULTISHINE:
+        Practice_WatchShine(h);
+        break;
+    case JUMP_REVERSAL:
+        Practice_WatchOoS(h);
+        break;
+    case JUMP_COMBO:
+        if (c)
+            Practice_WatchCombo(c);
+        break;
+    }
+    stc_w_prev_state = h->state_id;
+}
+
+// A match starts, any event (StartOSDs, which the C events' EventLoad and every
+// asm event's own load both call). The asm events have no EventLoad: their row,
+// their options (none can be set) and a proc to count them and write are here.
+void Practice_MatchStart(void)
+{
+    stc_obs_kind = -1;
+    stc_advance = -1;
+    stc_in_lab = false;
+    stc_options_due = false;
+    if (!stc_practice_on)
+        return;
+    EventDesc *desc = GetEventDesc(stc_memcard->TM_EventPage, stc_memcard->EventBackup.event);
+    if (desc == NULL || desc->eventFile != NULL)
+        return;                   // a C event: EventLoad does it
+
+    stc_obs_kind = desc->jumpTableIndex;
+    stc_w_prev_state = -1;
+    stc_w_prev_hitstun = 0;
+    stc_w_prev_percent = 0;
+    stc_w_open = false;
+    stc_w_frames = 0;
+    stc_w_count = 0;
+    stc_w_best = Events_GetSavedScore(stc_memcard->EventBackup.event);
+    Practice_EventLoad(desc);
+    // their options can't be set (no C menu): marked so now, as no match
+    // timer runs here for Practice_Update to wait on
+    Practice_ApplyOptions(NULL);
+    // after the event's own think, to see the frame it made (priority 20, as
+    // the OSDs) - but Shined Blind's just before it (its think is 17), to see
+    // the frame it ends the run on
+    GOBJ *gobj = GObj_Create(0, 7, 0);
+    GObj_AddProc(gobj, Practice_WatchThink, stc_obs_kind == JUMP_MULTISHINE ? 16 : 20);
+}
+
+void Practice_SceneChange(void)
+{
+    if (!stc_practice_on)
+        return;
+    stc_obs_kind = -1;
+    // A step whose goal was reached as its match ended by itself (Eggs-ercise's
+    // minute, Shined Blind's ten seconds), or was left from the pause menu while
+    // "Goal reached" was up: the next step is readied from here.
+    if (stc_advance >= 0)
+        Practice_NextSetup();
+    // where the game got to, written with the next save. Not written here: the
+    // card never answers in the middle of a scene change (the game hung on it)
+    stc_practice.res.scene = (stc_scene_info->major_curr << 8) | stc_scene_info->minor_curr;
+    stc_practice_dirty = true;
+    if (!stc_css_fighter && !stc_css_cpu)
+        return;
+    if (stc_scene_info->major_curr != PRACTICE_MAJOR_EVENT || stc_scene_info->minor_curr != 0)
+        return;
+    GOBJ *gobj = GObj_Create(0, 0, 0);
+    GObj_AddProc(gobj, Practice_CSSThink, 8);
+    // the first time only: the CSS is yours after that
+    stc_css_run_fighter = stc_css_fighter;
+    stc_css_run_cpu = stc_css_cpu;
+    stc_css_fighter = false;
+    stc_css_cpu = false;
 }
 
 // Every frame, paused or not: a write under way takes its next step, and
@@ -414,15 +1143,36 @@ void Practice_Tick(void)
 // sticks or triggers for a while, which is also what reaching for the mouse to
 // close Dolphin looks like. (The write doesn't stall the game, but the card
 // is Melee's too: the less it is held mid-play, the less there is to collide.)
+// A routine moving on waits for its "Goal reached" and for the write.
 void Practice_Update(void)
 {
     if (!stc_practice_on)
         return;
     Practice_WriteStep();
+    if (stc_options_due) {
+        // not while our own write has the card; and ours waits for them
+        if (stc_pw_state != PW_IDLE || event_vars->game_timer < PRACTICE_OPTIONS_FRAME)
+            return;
+        stc_options_due = false;
+        Practice_ApplyOptions(stc_options_menu);
+    }
+    int paused = Pause_CheckStatus(1) == 2;
+    if (stc_advance > 0 && !paused)
+        stc_advance--;
+    if (stc_advance == 0) {
+        // the results first, unless the card won't take them (two seconds)
+        if (stc_pw_state == PW_IDLE && (!stc_practice_dirty || ++stc_advance_wait > 120)) {
+            Practice_NextStep();
+            return;
+        }
+        if (stc_pw_state == PW_IDLE)
+            Practice_WriteStart();
+        return;
+    }
     if (!stc_practice_dirty || stc_pw_state != PW_IDLE)
         return;
     int limit = stc_practice.req.idle_frames ? stc_practice.req.idle_frames : PRACTICE_IDLE_FRAMES;
-    if (Pause_CheckStatus(1) != 2) {
+    if (!paused) {
         for (int i = 0; i < 4; i++) {
             HSD_Pad *pad = PadGetMaster(i);
             if (pad == NULL)

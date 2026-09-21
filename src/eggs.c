@@ -278,6 +278,10 @@ void Event_Think(GOBJ *event)
 
         // high score logic
         int high_score = Events_GetSavedScore(event_id);
+        // Melee Lab edition: a minute's run is an attempt, eggs its progress,
+        // a pass when it matches or beats your best
+        event_vars->Practice_Attempt(egg_counter > 0 && egg_counter >= high_score,
+                                     egg_counter, high_score);
         if (egg_counter > high_score)
         {
             MatchInfo_0x0010_store(0x9c40); // Makes "new record" audio happen, IDK why

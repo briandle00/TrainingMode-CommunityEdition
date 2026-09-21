@@ -65,69 +65,269 @@ next, or what Phillip did instead).
 
 ### Practice loop
 
-Melee Lab can start this build straight into one trial or one event, and read
-back how it went after Dolphin closes. It all goes through one file on the
-memory card, `MLPRACTICE` (Dolphin's GCI folder calls it
-`01-GTME-MLPRACTICE.gci`): Melee Lab writes the request before it starts
-Dolphin, TM-CE writes the results into the same file while you play. With no
-such file on the card nothing below happens, and the build behaves as before.
-The code is `src/practice.c`, built into `eventMenu.dat` (the event menu file,
+Melee Lab can start this build straight into a trial, an event or a routine
+(several of them, one after another), and read back how it went after
+Dolphin closes. It all goes through one file on the memory card, `MLPRACTICE`
+(Dolphin's GCI folder calls it `01-GTME-MLPRACTICE.gci`): Melee Lab writes the
+request before it starts Dolphin, TM-CE writes the results into the same file
+while you play. With no such file on the card nothing below happens, and the
+build behaves as before. The code is `src/practice.c` (with
+`src/practice_menu.inc`), built into `eventMenu.dat` (the event menu file,
 loaded from boot to power off, so its state survives every scene change).
 
-**The file** is one 8 KB block, big-endian; the layout is in
-`src/practice.h`:
+#### The file
 
-| offset | | written by |
+One 8 KB block, big-endian; the structs in `src/practice.h` are the file, and
+`_Static_assert`s in `practice.c` and the host test hold them to the offsets
+below. Four parts:
+
+| offset | size | | written by |
+|---|---|---|---|
+| 0x0000 | 0x38 | the request | Melee Lab |
+| 0x0100 | 0x1020 | the results: a header, then 64 rows | TM-CE |
+| 0x1200 | 8 x 0x40 | a routine's steps (version 2) | Melee Lab; TM-CE fills in status and order |
+| 0x1400 | 32 x 0x60 | event options (version 2) | Melee Lab; TM-CE fills in results |
+
+**Versions.** Version 1 is the first 0x30 bytes of the request with zeros
+after them, and results with nothing at 0x118. Version 2 adds the request's
+bytes from 0x30, the steps and options blocks, and the results' version and
+step fields. The request's magic stays `"MLP1"`: this build reads a version 1
+request exactly as before (`version` 0 there), and an older build reading a
+version 2 request opens what its header names and ignores the rest - which is
+why Melee Lab writes a routine's first step into the header as well. The
+results' `version` says which the build that wrote them speaks.
+
+**The request** (0x0000):
+
+| offset | type | |
 |---|---|---|
-| 0x000 | `"MLP1"`, request id, kind (1 trial, 2 event), trial mode (1 Watch Demo, 2 Try It), next trial on a clear, fighter / costume / stage for an event (0xFF: pick it yourself), frames without input before a write, target (32 chars) | Melee Lab |
-| 0x100 | `"MLR1"`, the request id, writes so far, status (1 booted into the target, 2 no such target), rows used, scene reached (major << 8, minor) | TM-CE |
-| 0x120 | up to 64 rows of 64 bytes: name, attempts, passes, best progress, goal, best streak, current streak, frames played | TM-CE |
+| 0x00 | char[4] | `"MLP1"` |
+| 0x04 | u32 | request id, echoed in the results |
+| 0x08 | u8 | kind: 1 trial, 2 event |
+| 0x09 | u8 | trial mode: 1 Watch Demo, 2 Try It |
+| 0x0A | u8 | 1: a clear moves on to the next trial of the set |
+| 0x0B | u8 | your fighter (external id); 0xFF: pick it on the CSS |
+| 0x0C | u8 | your costume |
+| 0x0D | u8 | stage (external id); 0xFF: pick it on the stage select |
+| 0x0E | u8 | frames without input before unsaved results are written (0: 30) |
+| 0x0F | u8 | unused, 0 |
+| 0x10 | char[32] | target: a trial's file name on the card (`TMREC_...`, the GCI header's), or an event's name in the menu (`L-Cancel Training`) |
+| 0x30 | u8 | version: 0 (version 1) or 2 |
+| 0x31 | u8 | the CPU's fighter (external id); 0xFF: the event's own. Sheik is asked for as Zelda (18), as the Training CSS has her; 19 is read as 18 |
+| 0x32 | u8 | the CPU's costume |
+| 0x33 | u8 | frames late a timing attempt may be and still pass (Reversal, the Lab's timing overlays); a version 1 request counts with 2 |
+| 0x34 | u8 | option records in use at 0x1400 (up to 32) |
+| 0x35 | u8 | routine steps in use at 0x1200 (up to 8); 0: no routine |
+| 0x36 | u8 | routine flags: bit 0, shuffle the steps |
+| 0x37 | u8 | unused, 0 |
 
-A trial's target is its recording's file name on the card (`TMREC_...`, the
-GCI header's), an event's is its name in the menu (`L-Cancel Training`).
+**The results** (0x0100):
 
-**Booting into it.** `OnBoot` runs at the end of the boot memory card screen,
-which has just asked for the main menu. `Practice_Boot` reads the file there
-and, when the target exists, asks for Event Mode (major `0x2B`) instead, with
-the event already picked (`TM_EventPage`, `EventBackup.event`) - Event Mode's
-first scene is the event's CSS. The results header is written right away, so
-Melee Lab can tell a build that reads requests from one that doesn't.
+| offset | type | |
+|---|---|---|
+| 0x100 | char[4] | `"MLR1"` |
+| 0x104 | u32 | the request's id |
+| 0x108 | u32 | writes so far |
+| 0x10C | u32 | status bits: 1 booted into the target; 2 no such target, stayed in the menus; 4 the event doesn't take that CPU (it got its own); 8 some option wasn't set (see its record); 16 the routine's last step reached its goal |
+| 0x110 | u32 | rows in use |
+| 0x114 | u32 | scene it last got to: major << 8, minor |
+| 0x118 | u32 | version of the build that wrote it: 2 (0 from a version 1 build) |
+| 0x11C | u8 | the routine step being played, by record index; 0xFF none |
+| 0x11D | u8 | steps whose goal was reached |
+| 0x11E | u8[2] | unused |
+| 0x120 | 64 x 0x40 | rows |
+
+A **row** (64 bytes): 0x00 name (char[32]), then u32s: 0x20 attempts, 0x24
+passes, 0x28 best progress, 0x2C goal, 0x30 best streak, 0x34 current streak,
+0x38 frames played (pauses not counted), 0x3C the routine step it was played
+in, as record index + 1 (0 outside a routine; a reserved 0 in version 1). A
+row is one name within one step: the same event in two steps is two rows.
+
+A **routine step** (0x1200 + 64 x i): 0x00 target (char[32]), then u8s: 0x20
+kind, 0x21 trial mode, 0x22 next on a clear, 0x23 fighter, 0x24 costume, 0x25
+stage, 0x26 CPU, 0x27 CPU costume - all as in the request - 0x28 goal kind,
+0x29 status (TM-CE: 0 not played yet, 1 started, 2 goal reached, 3 no such
+trial or event, passed over); 0x2A u16 goal; 0x2C u8 the place it was played
+in, from 1 (TM-CE; with shuffle, this is the order); 0x2D..0x3F unused. Goal
+kinds, counted over every row of the step (a set's trials, the Lab and its
+timing rows): 0 none (the routine stays on this step), 1 passes, 2 attempts,
+3 seconds played, 4 passes in a row (the best streak), 5 best progress.
+
+An **option** (0x1400 + 96 x i): 0x00 u8 the step it belongs to, by record
+index (0 without a routine); 0x01 u8 result (TM-CE: 0 not applied - its event
+never loaded; 1 set; 2 no option by that name; 3 not one of its values, or out
+of its range; 4 a submenu, action or label, nothing to set; 5 the event is one
+of the older asm events, whose menus this can't walk); 0x02 unused; 0x04 path
+(char[60]); 0x40 value (char[32]).
+
+#### Booting into it
+
+`OnBoot` runs at the end of the boot memory card screen, which has just asked
+for the main menu. `Practice_Boot` reads the file there and, when the target
+exists, asks for Event Mode (major `0x2B`) instead, with the event already
+picked (`TM_EventPage`, `EventBackup.event`) - Event Mode's first scene is the
+event's CSS. The results header is written right away, so Melee Lab can tell
+a build that reads requests from one that doesn't. A plain request is played
+as a one-step routine with no goal, so both go through the same code
+(`Practice_Setup`).
 
 - A **trial** picks the Lab and hands the file number to the import screen with
   the same `onload_*` bits a trial with other fighters uses (autostart, Try It
   or Watch Demo, next on success): the import screen imports it by itself and
-  the Lab turns Trials on.
+  the Lab turns Trials on. Every trial a request or its steps name is looked up
+  on the card at boot, while it is mounted anyway.
 - An **event** gets its fighter and stage the way the Lab's import does it: the
   first time the event's CSS comes up, a proc sets the fighter (and stage) in
   the CSS and the preload table and leaves the CSS as Start would. A stage
   given in the request is written into the event's `EventDesc` so the stage
-  select is skipped, and put back to "ask" when the match loads. Without a
-  fighter in the request the CSS is left for you, with the fighter preselected
-  from `EventBackup`.
+  select is skipped, and put back to "ask" when the match loads. The Lab's CSS
+  puts its own stage back to "ask" as it comes up, after boot set it, so the
+  CSS proc sets it again: a Lab request with a stage used to stop at the stage
+  select. Without a fighter in the request the CSS is left for you, with the
+  fighter preselected from `EventBackup`. Menu names match with the menu's
+  trailing space or newline ignored (Eggs-ercise's is `"Eggs-ercise \n"`).
 
-**Counting.** Each thing practised is a row, by name. The Lab's rows are its
-trials (`Trials_Begin` names the row after the recording, which is the name
-Melee Lab gave it); any other event's row is the event (`EventLoad`).
+#### The CPU
 
-- Trials, Try It: a clear is a pass (counted as it happens and written at
-  once, while CLEAR is up); an attempt that restores without the clear is a
-  miss, with how far through the checklist it got as its progress. The demo
-  loop and Watch Demo count nothing.
-- L-Cancel, Ledgedash and Wavedash Training report every attempt their own
-  success counters count (an l-cancel or edge cancel, a ledgedash with GALINT
-  left, a wavedash), through `event_vars->Practice_Attempt`. Other events open
-  and count time played only.
+With a CPU in the request, the same CSS proc puts it in the CSS's second slot
+and the preload table (`playerData[1]`, `queued.fighters[1]`), which is where
+`EventInit` takes a Training-type event's CPU from. For an event whose list of
+CPUs is open (the Lab, Combo, Reversal, Techchase...) it is also written where
+the Training CSS keeps its last CPU (memcard + 0xD10 + 140, costume + 143), so
+the CSS comes up with it even when you pick your own fighter. A CPU the event
+doesn't take is refused with status bit 4 and the event gets its own: an event
+with a CPU of its own (Amsah-Tech's Marth, SDI's Fox) takes only that one; a
+Training-type event takes what its `allowed_characters.cpu` list has
+(Edgeguard: Fox, Falco, Sheik, Falcon, Marth); the other event CSSs have no CPU
+to set.
+
+Which CPU a Training-type event got before this, when the request skipped its
+CSS: the CSS's own - for an open list the CPU last picked on any Training-type
+CSS (the backup above, which `Restore Event CPU.asm` puts back), and for a
+restricted list always the first CPU in `CSSID` order, whatever was picked
+before: Edgeguard Training always started on Captain Falcon.
+
+#### Options by name
+
+An option record sets one of the event's menu options as picking it in the
+pause menu would: the value changes (`val_prev` kept), then the option's own
+`OnChange` runs, so its side effects happen as they do from the menu (the
+Lab's OSD toggles turn the OSDs on, Edgeguard's custom knockback turns Hit
+Strength to Custom). They are applied in record order on the match's first
+frame, from `EventUpdate`, which runs before the event's think - Edgeguard's
+first launch, on that frame, already has them - and every time the step's
+event loads: an event file is loaded fresh each match, options and all, so a
+Retry gets them again. Wander off to another event from the menus and it is
+left alone.
+
+One side effect is held back: Melee's own card save. The Lab's OSD toggles
+save the card from their `OnChange`, and in a session this build boots,
+Melee's save crashes (below). While the options are set, the first
+instruction of `Memcard_SaveIfChanged` (0x8001cc84) is a `blr`, and Melee's
+"changed" flag is put back afterwards, so nothing saves them later either:
+the OSDs are on for the session, and Melee's save file keeps what it had
+(the request sets them every time).
+
+- The **path** names menus down to the option, `>` or `/` between them, spaces
+  around them and case ignored: `General > HMN Color Overlays > Can Fastfall`.
+  A submenu can also be named by the title of the menu it opens - the Lab's
+  "OSD Menu" opens "OSDs", so `OSDs > Fastfall Timing` works. The path may
+  start from any menu down, and a name alone is looked for everywhere: the
+  event's top menu first, then each submenu, depth first; the first match
+  wins. The last part must be the option's own name.
+- The **value** is what the menu shows: one of a list's names (`Play Sound`,
+  `Custom`), a number in range (`104`; `104%` or `12f` as the menu prints them
+  is fine), or `On` / `Off` for a toggle (`1` / `0` too).
+- Actions (Exit, Save Positions...), labels and submenus have nothing to set
+  and are refused, never run. Greyed-out options are set all the same: the Lab
+  greys them each frame from the options they depend on, and those are
+  usually in the same request.
+- The older asm events (Combo Training, Reversal, Amsah-Tech, Ledgetech, Shined
+  Blind and the rest with `eventFile = 0`) draw their menus in asm, which this
+  can't walk: their options come back as 5.
+
+#### Routines
+
+Up to 8 steps, each a trial or event with its own fighter, stage, CPU,
+options and goal. The first playable step boots as a single request does.
+When a step's goal is reached the step is marked, "Goal reached / Next: ... /
+A on the next screen" comes up, and 150 frames later (not counting pauses) the
+results are written and the match is left the way the events' Exit does. That
+lands on the event select screen with the next step's event picked: **one
+press of A** there opens its CSS, which picks the fighter, stage and CPU and
+starts it by itself. When the match ends by itself first (Eggs-ercise's
+minute, Shined Blind's ten seconds) or you leave it from the pause menu while
+"Goal reached" is up, the next step is set up at that scene change instead and
+lands in the same place. A step whose trial or event isn't there is marked 3
+and passed over. After the last step, "Routine done!" and status bit 16; you
+stay where you are. Shuffle orders the steps at boot, seeded by the request id
+and the clock (the game's own RNG is the same every boot).
+
+Why the press: nothing of ours runs on the event select screen. A proc made at
+the scene change never ran there, borrowing its minor's think or the frame
+callback didn't either (they are read before the hook), and asking for Event
+Mode from the scene change hook itself was undone as the screen came up. Boot
+gets away with it because `OnBoot` runs in the memory card screen's own
+decide. A hook in the ESS's per-frame asm (`Custom ESS Button Actions.asm`)
+calling into C would do it; not tried.
+
+#### Counting
+
+Each thing practised is a row, by name. The Lab's rows are its trials when it
+opened for one (`Trials_Begin` names the row after the recording, which is the
+name Melee Lab gave it); any other event's row is the event, the Lab too
+(`EventLoad`, or for the asm events `StartOSDs`, which every event's match
+start calls). What an attempt and a pass are, event by event:
+
+| event | attempt | pass | progress, goal |
+|---|---|---|---|
+| Trials, Try It | a restore after playing, or the clear | the clear (written at once, while CLEAR is up) | checklist moves landed in order, of the checklist's |
+| L-Cancel Training | every aerial landing its counter counts | an l-cancel or edge cancel | |
+| Ledgedash Training | every ledgedash its counter counts | GALINT left | GALINT on a pass, so best progress is the best GALINT |
+| Wavedash Training | every wavedash its counter counts | a wavedash | |
+| Edgeguard Training | each launch that resolves: the CPU dies, grabs the ledge, is actionable on the stage or high above it, or lies knocked down, or you die (D-Pad left's reset isn't one) | the CPU died and you didn't | |
+| Eggs-ercise | a timed minute that runs out (Free Practice counts none) | as many eggs as your saved best, or more (and at least one) | eggs, of your saved best |
+| Slalom | a timed minute that runs out | as many poles as your saved best, or more | poles, of your saved best |
+| Shined Blind | the ten seconds running out, where the event ends it | as many shines as your saved best, or more | shines, of your saved best |
+| Amsah-Tech, Ledgetech Training | a hit that puts you in hitstun | a tech (in place, roll, wall, wall jump, ceiling) before anything else | |
+| Reversal Training | shieldstun ending (a hit on your shield) | your first action out of shield comes at most N frames after the first frame you could act (N: request byte 0x33) | goal is N |
+| Combo Training | a combo: from a hit on the CPU until it can act again (out of hitstun, hitlag, knockdown, tech, grab and throw), or is put back to a saved position | the combo killed | hits in the combo |
+| Training Lab, timing overlays | each "Act OoLag" (Act OoWait / Act OoAutocancel), "Fastfall Timing" or "Act OoHitstun" message about your fighter | the frame N it shows, less 1, is at most the late frames (byte 0x33) | goal is the late frames |
+
+- The timing overlays count off the message they put on screen, so only while
+  the overlay is on, and only what it reports: the fastfall overlay shows the
+  fastfalls you did, not the ones you missed. Each has a row of its own next
+  to the Lab's: `Training Lab: Act OoLag`, `Training Lab: Fastfall Timing`,
+  `Training Lab: Act OoHitstun`. The hook is at the top of `Message_Display`,
+  which every OSD, asm or C, goes through.
+- The asm events have no C of their own, so a proc made at their match start
+  (`Practice_MatchStart`, from `StartOSDs`) watches the fighters' action
+  states: it counts, keeps the time played and writes the results. It runs at
+  priority 20, after the event's think, except Shined Blind's (16, before its
+  17): its shines are the event's own test (its two shine states, first frame)
+  and its end is the event's own (no seconds left, subseconds 59), which ends
+  the match on that frame - the proc has to see it first. That count is
+  written at once and waited for (a third of a second): a write one step a
+  frame would not finish before the match is gone, and nothing writes outside
+  a match. The asm events have no match timer (`game_timer` is the C events'
+  `EventLoad`'s), so their options are marked 5 at match start.
+- The Watch Demo loop counts nothing; the other events open and count time
+  played only (Techchase, Powershield, SDI, the Lab's own play...).
 - Frames played are counted by the match timer's proc, so pauses don't count.
 
-**Writing** happens when something changed and nobody has touched a controller
-(buttons, sticks, triggers) for the request's idle frames (30 when 0), or the
-pause menu is up - which is also what reaching for the mouse to close Dolphin
-looks like - plus at every trial clear, and every ten seconds of play to keep
-the time current. A write goes one card step per frame (mount, check, open and
-write, close), so the game never stands still for it. Dolphin puts a GCI
-folder's changes on disk within a second and again when it stops.
+#### Writing
 
-Two things that went wrong on the way, for whoever touches this next:
+When something changed and nobody has touched a controller (buttons, sticks,
+triggers) for the request's idle frames (30 when 0), or the pause menu is up -
+which is also what reaching for the mouse to close Dolphin looks like - plus
+at every trial clear, at a routine step's goal, and every ten seconds of play
+to keep the time current. A write goes one card step per frame (mount, check,
+open and write, close), so the game never stands still for it. Dolphin puts a
+GCI folder's changes on disk within a second and again when it stops. The asm
+events' proc stops while paused, so in their pause menu a write waits for you
+to unpause - the idle rule still covers them.
+
+Things that went wrong on the way, or might, for whoever touches this next:
 
 - Melee's own card work area pointer (`stc_memcard_work->work_area`) is NULL in
   a match of any event but the Lab (the Lab's import sets it up), and mounting
@@ -137,6 +337,55 @@ Two things that went wrong on the way, for whoever touches this next:
   noted then, and written with the next write. The first version wrote from
   the scene change hook and froze there too - most likely the same work area,
   but it was not tried again.
+- A write only takes its steps in a match. One started just as a match ends
+  (a trial's clear, the minute running out at a goal) finishes in the next
+  match, or not at all; if that next scene is the Lab's import screen, it
+  reads the card while ours is still mounted. Leaving for the next step
+  ourselves waits for the write (two seconds at most). Eggs-ercise's and
+  Slalom's minute end with a "GAME!" long enough for theirs to finish (seen);
+  Shined Blind's doesn't, hence the waited-for write above.
+- **Melee's own card save crashes in a session this build boots** (an invalid
+  read from 0x30311801 in the OS's copy routine, PC 0x80003230). Seen from the
+  Lab's OSD toggles set by a request, at the match's load, its first frame, a
+  second in and later, and with a plain `Memcard_SaveIfChanged()` forced two
+  seconds into a Lab session with no options at all - so it is not the
+  options. The likeliest cause is that boot goes from the memory card screen
+  straight to Event Mode, past the main menu. Anything that saves Melee's card
+  in such a session is suspect: toggling an OSD in the Lab's pause menu, and
+  a new best in Eggs-ercise or Slalom (whose score is stored in the save).
+  This was already so in the first version; it needs checking with a
+  controller (the owner's manual checks list).
+- `TMLOG` in the default build (`build.sh` without the release flag compiles
+  with `TM_DEBUG`) writes to the dev console too, and a line much longer than
+  its 32 columns crashed `DevelopText_AddString`: keep them short.
+
+#### Tests
+
+`tests/run_host_tests.sh` builds `tests/practice_menu_test.c` with the PC's
+gcc and runs it: the option lookup and value parsing from
+`src/practice_menu.inc` against a menu shaped like the Lab's and Edgeguard's,
+and the file layout from `src/practice.h` against the offsets above. Melee
+Lab's side (`practice.py`) has its own tests against fixture card files.
+
+Checked live (a throwaway Dolphin copy with no controller bound, the request
+written by Melee Lab's `practice.py`, the results read back after it closed):
+a version 1 request boots and counts as before; Edgeguard with CPU Falco,
+Custom 75-120, Player Percent 104 and Side Left comes up with all of them
+(seen on screen) and the two bad options come back 2 and 3; the Lab with a
+Falco CPU on Final Destination and four options by path, title and name;
+Amsah-Tech with a Fox CPU refused (bit 4) and its option 5; Shined Blind's
+run counted at its end; a routine's seconds goal and Eggs-ercise's attempts
+goal reached and marked, landing on the event select screen with the next
+event picked. Not checked (they need a controller): passes by play in each
+event, the timing overlays' counts, Reversal and Combo Training's counting,
+a trial as a routine step.
+
+### Edgeguard Training: Side
+
+A `Side` option (Random / Left / Right) above Exit: Random is the event as it
+was, a coin flip every reset; Left or Right always sends the CPU off that side
+of the stage (left is `ledge_positions[0]`), for practising the side your
+misses are on. Melee Lab sets it by name like any other option.
 
 ## Combo Training (the asm event)
 

@@ -396,8 +396,10 @@ void Ledgedash_HUDThink(LedgedashData *event_data, FighterData *hmn_data)
             sprintf(galint_text, "-");
         }
         event_data->hud.total_count++;
-        // Melee Lab edition: the same count, for the practice results
-        event_vars->Practice_Attempt(event_data->was_successful, 0, 0);
+        // Melee Lab edition: the same count, for the practice results, with the
+        // GALINT left as the progress (the best is kept)
+        event_vars->Practice_Attempt(event_data->was_successful,
+                                     event_data->was_successful ? hmn_data->hurt.intang_frames.ledge : 0, 0);
         int success_count = event_data->hud.successful_count;
         int total_count = event_data->hud.total_count;
         float success_percent = (float)success_count/(float)total_count;

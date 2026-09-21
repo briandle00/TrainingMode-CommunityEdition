@@ -5,13 +5,26 @@
 //
 // Melee Lab puts one small file on the memory card before it starts Dolphin -
 // what to open - and reads the same file back after Dolphin has closed - how it
-// went. One 8 KB block: the request at the start, the results at 0x100. The
-// card is big-endian like the GameCube, so the structs below are the file.
+// went. One 8 KB block: the request at the start, the results at 0x100, a
+// routine's steps at 0x1200 and event options at 0x1400. The card is big-endian
+// like the GameCube, so the structs below are the file.
+//
+// Versions. A version 1 request is the first 0x30 bytes with zeros after them;
+// version 2 adds the fields from 0x30 on and the steps and options blocks.
+// The magic stays "MLP1" either way, so an older build still opens what a
+// version 2 request's header names (Melee Lab writes a routine's first step
+// into the header too) and ignores the rest.
 
 #define PRACTICE_FILENAME "MLPRACTICE"
 #define PRACTICE_SIZE 8192                 // one card block
+#define PRACTICE_VERSION 2                 // what this build reads and writes
 #define PRACTICE_ROWS 64
+#define PRACTICE_STEPS 8
+#define PRACTICE_OPTIONS 32
+#define PRACTICE_STEPS_AT 0x1200
+#define PRACTICE_OPTIONS_AT 0x1400
 #define PRACTICE_IDLE_FRAMES 30            // when the request leaves it at 0
+#define PRACTICE_LATE_V1 2                 // frames late a timing pass allows in a v1 request
 
 enum PracticeKind
 {
@@ -23,64 +36,148 @@ enum PracticeKind
 // what Melee Lab asks for (offset 0x000)
 typedef struct PracticeRequest
 {
-    char magic[4];      // "MLP1"
-    u32 id;             // Melee Lab's number for this launch, echoed in the results
-    u8 kind;            // PracticeKind
-    u8 trial_mode;      // 1 Watch Demo, 2 Try It (the Lab's TRIAL_DEMO / TRIAL_TRY)
-    u8 next_on_success; // 1: a clear moves on to the next trial of the set
-    u8 fighter;         // an event's fighter (external id); 0xFF: pick it on the CSS
-    u8 costume;
-    u8 stage;           // an event's stage (external id); 0xFF: pick it on the SSS
-    u8 idle_frames;     // frames without input before unsaved results are written
-    u8 pad;
-    char target[32];    // trial: its file name on the card (TMREC_...); event: its name
-} PracticeRequest;      // 0x30
+    char magic[4];      // 0x00 "MLP1"
+    u32 id;             // 0x04 Melee Lab's number for this launch, echoed in the results
+    u8 kind;            // 0x08 PracticeKind
+    u8 trial_mode;      // 0x09 1 Watch Demo, 2 Try It (the Lab's TRIAL_DEMO / TRIAL_TRY)
+    u8 next_on_success; // 0x0A 1: a clear moves on to the next trial of the set
+    u8 fighter;         // 0x0B an event's fighter (external id); 0xFF: pick it on the CSS
+    u8 costume;         // 0x0C
+    u8 stage;           // 0x0D an event's stage (external id); 0xFF: pick it on the SSS
+    u8 idle_frames;     // 0x0E frames without input before unsaved results are written
+    u8 pad;             // 0x0F
+    char target[32];    // 0x10 trial: its file name on the card (TMREC_...); event: its name
+    // version 2 - all zero in a version 1 request
+    u8 version;         // 0x30 0 (version 1) or 2
+    u8 cpu;             // 0x31 the CPU's fighter (external id), 0xFF: the event's own.
+                        //      Sheik is asked for as Zelda (18); 19 is read as 18
+    u8 cpu_costume;     // 0x32
+    u8 late_frames;     // 0x33 timing counts: a pass is at most this many frames late
+    u8 options_n;       // 0x34 option records in use at 0x1400
+    u8 steps_n;         // 0x35 routine steps in use at 0x1200; 0: no routine
+    u8 routine_flags;   // 0x36 PRACTICE_ROUTINE_*
+    u8 pad2;            // 0x37
+} PracticeRequest;      // 0x38
+
+#define PRACTICE_ROUTINE_SHUFFLE 0x01   // play the steps in a random order
 
 // one thing practised: a trial (by its recording's name) or an event
 typedef struct PracticeRow
 {
-    char name[32];
-    u32 attempts;
-    u32 passes;
-    u32 best_progress;  // trials: most checklist moves landed in order in one attempt
-    u32 goal;           // trials: moves on the checklist
-    u32 best_streak;    // most passes in a row
-    u32 streak;         // passes in a row right now
-    u32 frames;         // frames played on it, pauses not counted
-    u32 reserved;
+    char name[32];      // 0x00
+    u32 attempts;       // 0x20
+    u32 passes;         // 0x24
+    u32 best_progress;  // 0x28 trials: most checklist moves landed in order in one attempt
+    u32 goal;           // 0x2C trials: moves on the checklist
+    u32 best_streak;    // 0x30 most passes in a row
+    u32 streak;         // 0x34 passes in a row right now
+    u32 frames;         // 0x38 frames played on it, pauses not counted
+    u32 step;           // 0x3C the routine step it was played in, record index + 1; 0 outside one
 } PracticeRow;          // 0x40
 
-#define PRACTICE_BOOTED 1     // went straight into the target
-#define PRACTICE_NOTFOUND 2   // no such trial or event: stayed in the menus
+#define PRACTICE_BOOTED 1         // went straight into the target
+#define PRACTICE_NOTFOUND 2       // no such trial or event: stayed in the menus
+#define PRACTICE_CPU_REFUSED 4    // the event doesn't take that CPU: it got its own
+#define PRACTICE_OPTION_FAILED 8  // an option record's result is not "set"
+#define PRACTICE_ROUTINE_DONE 16  // the routine's last step reached its goal
 
 // what TM-CE writes back (offset 0x100)
 typedef struct PracticeResults
 {
-    char magic[4];      // "MLR1"
-    u32 id;             // the request's
-    u32 writes;         // one more every time the file is written
-    u32 status;         // PRACTICE_BOOTED / PRACTICE_NOTFOUND
-    u32 rows_n;
-    u32 scene;          // the scene it last got to: major << 8 | minor
-    u32 reserved[2];
+    char magic[4];      // 0x100 "MLR1"
+    u32 id;             // 0x104 the request's
+    u32 writes;         // 0x108 one more every time the file is written
+    u32 status;         // 0x10C PRACTICE_BOOTED / _NOTFOUND / ... bits
+    u32 rows_n;         // 0x110
+    u32 scene;          // 0x114 the scene it last got to: major << 8 | minor
+    u32 version;        // 0x118 PRACTICE_VERSION of the build that wrote it (0: version 1)
+    u8 step;            // 0x11C the routine step being played, record index; 0xFF: none
+    u8 steps_done;      // 0x11D steps whose goal was reached
+    u8 pad[2];          // 0x11E
     PracticeRow rows[PRACTICE_ROWS]; // 0x120
-} PracticeResults;
+} PracticeResults;      // to 0x1120
+
+// A routine's step (offset 0x1200, 64 bytes each): what the request's header
+// says for a single launch, plus a goal that moves on to the next step.
+enum PracticeGoal
+{
+    PRACTICE_GOAL_NONE,     // stays on this step
+    PRACTICE_GOAL_PASSES,   // passes
+    PRACTICE_GOAL_ATTEMPTS, // attempts
+    PRACTICE_GOAL_SECONDS,  // seconds played
+    PRACTICE_GOAL_STREAK,   // passes in a row
+    PRACTICE_GOAL_PROGRESS, // best progress (eggs, poles, shines, GALINT...)
+};
+
+enum PracticeStepStatus
+{
+    PRACTICE_STEP_WAITING,  // not played yet
+    PRACTICE_STEP_PLAYING,  // started
+    PRACTICE_STEP_REACHED,  // its goal was reached
+    PRACTICE_STEP_NOTFOUND, // no such trial or event: skipped
+};
+
+typedef struct PracticeStep
+{
+    char target[32];    // 0x00 as the header's target
+    u8 kind;            // 0x20 PracticeKind
+    u8 trial_mode;      // 0x21
+    u8 next_on_success; // 0x22
+    u8 fighter;         // 0x23 0xFF: pick it on the CSS
+    u8 costume;         // 0x24
+    u8 stage;           // 0x25 0xFF: pick it on the SSS
+    u8 cpu;             // 0x26 0xFF: the event's own
+    u8 cpu_costume;     // 0x27
+    u8 goal_kind;       // 0x28 PracticeGoal
+    u8 status;          // 0x29 TM-CE: PracticeStepStatus
+    u16 goal;           // 0x2A how many of goal_kind
+    u8 order;           // 0x2C TM-CE: its place in the order played, from 1; 0 not yet
+    u8 pad[19];         // 0x2D
+} PracticeStep;         // 0x40
+
+// An event option to set, by the name it has in the menu (offset 0x1400,
+// 96 bytes each). Set as picking it in the menu would: the value changes and
+// the option's own OnChange runs.
+enum PracticeOptionResult
+{
+    PRACTICE_OPT_PENDING,   // not applied yet (its event hasn't loaded)
+    PRACTICE_OPT_SET,       // set
+    PRACTICE_OPT_NO_OPTION, // no option by that name in the event's menu
+    PRACTICE_OPT_BAD_VALUE, // not one of its values, or out of its range
+    PRACTICE_OPT_NOT_VALUE, // a submenu, an action or a label: nothing to set
+    PRACTICE_OPT_NO_MENU,   // the event has no menu this can walk (the older asm events)
+};
+
+typedef struct PracticeOption
+{
+    u8 step;            // 0x00 the routine step it belongs to (record index); 0 without a routine
+    u8 result;          // 0x01 TM-CE: PracticeOptionResult
+    u8 pad[2];          // 0x02
+    char path[60];      // 0x04 "OSDs > Fastfall Timing" ('>' or '/' between menus), or a name alone
+    char value[32];     // 0x40 as the menu shows it: "Play Sound", "On", "104"
+} PracticeOption;       // 0x60
 
 typedef struct PracticeFile
 {
-    PracticeRequest req;
+    PracticeRequest req;                                             // 0x0000
     u8 pad[0x100 - sizeof(PracticeRequest)];
-    PracticeResults res;
-    u8 rest[PRACTICE_SIZE - 0x100 - sizeof(PracticeResults)];
+    PracticeResults res;                                             // 0x0100
+    u8 pad2[PRACTICE_STEPS_AT - 0x100 - sizeof(PracticeResults)];
+    PracticeStep steps[PRACTICE_STEPS];                              // 0x1200
+    PracticeOption options[PRACTICE_OPTIONS];                        // 0x1400
 } PracticeFile;
 
 void Practice_Boot(void);
 void Practice_SceneChange(void);
+void Practice_MatchStart(void);
 void Practice_EventLoad(EventDesc *desc);
+void Practice_EventReady(EventMenu *menu);
 void Practice_Update(void);
 void Practice_Tick(void);
 void Practice_Row(const char *name);
 void Practice_Attempt(int passed, int progress, int goal);
 void Practice_Save(void);
+int Practice_OSDKind(const char *format);
+void Practice_OSDMessage(int queue_num, int kind, int value);
 
 #endif

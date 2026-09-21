@@ -1267,6 +1267,9 @@ void StartOSDs(void)
     // Very low priority of 20, runs after everything else
     GOBJ *osd_gobj = GObj_Create(0, 7, 0);
     GObj_AddProc(osd_gobj, OSD_Think, 20);
+
+    // Melee Lab edition: every event's match starts here, the asm ones too
+    Practice_MatchStart();
 }
 
 void EventLoad(void)
@@ -1350,6 +1353,9 @@ void EventLoad(void)
     // Run this event's init function
     if (evFunction->Event_Init)
         evFunction->Event_Init(gobj);
+
+    // Melee Lab edition: the options Melee Lab asked for, as if picked in the menu
+    Practice_EventReady(*evFunction->menu_start);
 };
 
 void UpdateDevCamera(void)
@@ -1747,6 +1753,15 @@ GOBJ *Message_Display(int msg_kind, int queue_num, int msg_color, char *format, 
 {
 
     va_list args;
+
+    // Melee Lab edition: the Lab's timing overlays count toward the practice results
+    int practice_osd = Practice_OSDKind(format);
+    if (practice_osd >= 0) {
+        va_start(args, format);
+        int frame = va_arg(args, int);
+        va_end(args);
+        Practice_OSDMessage(queue_num, practice_osd, frame);
+    }
 
     MsgMngrData *mgr_data = stc_msgmgr->userdata;
 
