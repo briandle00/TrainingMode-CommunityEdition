@@ -1,7 +1,8 @@
 # Personal changes
 
-A personal fork of TM-CE. `personal` is `master` plus everything below;
-`melee-lab` is `personal` plus the Melee Lab edition section.
+A personal fork of TM-CE. `personal` is upstream `master` plus everything
+below; `melee-lab` is `personal` plus the Melee Lab edition section and the
+`build.sh` fix under Building.
 
 ## Melee Lab edition
 
@@ -361,11 +362,17 @@ if it wants redoing.
 ## Building
 
 ```
-MSYSTEM=MSYS DEVKITPPC="C:/devkitPro/devkitPPC" ./build.sh path/to/vanilla-melee.iso
+DEVKITPPC="C:/devkitPro/devkitPPC" ./build.sh path/to/vanilla-melee.iso
 ```
 
-`MSYSTEM=MSYS` is needed under Git Bash, whose `uname` reports `MINGW64` and so
-misses the check in `build.sh` that selects the bundled Windows binaries.
+`DEVKITPPC` is where devkitPro put devkitPPC (`C:/devkitPro` is its installer's
+default on Windows); Git Bash does not set it the way devkitPro's own shell
+does.
+
+On this branch `build.sh` also takes Git Bash's `MINGW64` and Cygwin's `CYGWIN`
+from `uname` as Windows, not only `MSYS`, and so picks the bundled Windows
+binaries. On `personal` it still needs `MSYSTEM=MSYS` in front, or it runs the
+Linux ones.
 
 [#350]: https://github.com/AlexanderHarrison/TrainingMode-CommunityEdition/pull/350
 [#351]: https://github.com/AlexanderHarrison/TrainingMode-CommunityEdition/pull/351
