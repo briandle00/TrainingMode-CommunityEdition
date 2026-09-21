@@ -328,6 +328,8 @@ void LCancel_Think(LCancelData *event_data, FighterData *hmn_data)
             event_data->success = -1;
             SFX_PlayCommon(3);
         }
+        // Melee Lab edition: the same count, for the practice results
+        event_vars->Practice_Attempt(event_data->success > 0, 0, 0);
 
         // update timing text
         if (is_edge_cancel) {

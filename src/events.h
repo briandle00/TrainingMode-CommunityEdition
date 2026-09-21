@@ -282,6 +282,12 @@ typedef struct EventVars
     Rect (*HUD_DrawActionLogBar)(u8 *action_log, GXColor *color_lookup, int log_count);
     void (*HUD_DrawActionLogKey)(char **action_names, GXColor *action_colors, int action_count);
     void (*HUD_DrawInfoPanel)(const char **label, const char **info, int count);
+
+    // Melee Lab edition, the practice loop (practice.c): what is being
+    // practised, each attempt at it, and "write the results now"
+    void (*Practice_Row)(const char *name);
+    void (*Practice_Attempt)(int passed, int progress, int goal);
+    void (*Practice_Save)(void);
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)

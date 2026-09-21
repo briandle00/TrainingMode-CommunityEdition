@@ -63,6 +63,81 @@ next, or what Phillip did instead).
   `Event_Think_LabState_Normal`, `Trials_OnRestore` at the end of
   `Record_Restart` and `Trials_OnMemcardLoad` in `Record_MemcardLoad`.
 
+### Practice loop
+
+Melee Lab can start this build straight into one trial or one event, and read
+back how it went after Dolphin closes. It all goes through one file on the
+memory card, `MLPRACTICE` (Dolphin's GCI folder calls it
+`01-GTME-MLPRACTICE.gci`): Melee Lab writes the request before it starts
+Dolphin, TM-CE writes the results into the same file while you play. With no
+such file on the card nothing below happens, and the build behaves as before.
+The code is `src/practice.c`, built into `eventMenu.dat` (the event menu file,
+loaded from boot to power off, so its state survives every scene change).
+
+**The file** is one 8 KB block, big-endian; the layout is in
+`src/practice.h`:
+
+| offset | | written by |
+|---|---|---|
+| 0x000 | `"MLP1"`, request id, kind (1 trial, 2 event), trial mode (1 Watch Demo, 2 Try It), next trial on a clear, fighter / costume / stage for an event (0xFF: pick it yourself), frames without input before a write, target (32 chars) | Melee Lab |
+| 0x100 | `"MLR1"`, the request id, writes so far, status (1 booted into the target, 2 no such target), rows used, scene reached (major << 8, minor) | TM-CE |
+| 0x120 | up to 64 rows of 64 bytes: name, attempts, passes, best progress, goal, best streak, current streak, frames played | TM-CE |
+
+A trial's target is its recording's file name on the card (`TMREC_...`, the
+GCI header's), an event's is its name in the menu (`L-Cancel Training`).
+
+**Booting into it.** `OnBoot` runs at the end of the boot memory card screen,
+which has just asked for the main menu. `Practice_Boot` reads the file there
+and, when the target exists, asks for Event Mode (major `0x2B`) instead, with
+the event already picked (`TM_EventPage`, `EventBackup.event`) - Event Mode's
+first scene is the event's CSS. The results header is written right away, so
+Melee Lab can tell a build that reads requests from one that doesn't.
+
+- A **trial** picks the Lab and hands the file number to the import screen with
+  the same `onload_*` bits a trial with other fighters uses (autostart, Try It
+  or Watch Demo, next on success): the import screen imports it by itself and
+  the Lab turns Trials on.
+- An **event** gets its fighter and stage the way the Lab's import does it: the
+  first time the event's CSS comes up, a proc sets the fighter (and stage) in
+  the CSS and the preload table and leaves the CSS as Start would. A stage
+  given in the request is written into the event's `EventDesc` so the stage
+  select is skipped, and put back to "ask" when the match loads. Without a
+  fighter in the request the CSS is left for you, with the fighter preselected
+  from `EventBackup`.
+
+**Counting.** Each thing practised is a row, by name. The Lab's rows are its
+trials (`Trials_Begin` names the row after the recording, which is the name
+Melee Lab gave it); any other event's row is the event (`EventLoad`).
+
+- Trials, Try It: a clear is a pass (counted as it happens and written at
+  once, while CLEAR is up); an attempt that restores without the clear is a
+  miss, with how far through the checklist it got as its progress. The demo
+  loop and Watch Demo count nothing.
+- L-Cancel, Ledgedash and Wavedash Training report every attempt their own
+  success counters count (an l-cancel or edge cancel, a ledgedash with GALINT
+  left, a wavedash), through `event_vars->Practice_Attempt`. Other events open
+  and count time played only.
+- Frames played are counted by the match timer's proc, so pauses don't count.
+
+**Writing** happens when something changed and nobody has touched a controller
+(buttons, sticks, triggers) for the request's idle frames (30 when 0), or the
+pause menu is up - which is also what reaching for the mouse to close Dolphin
+looks like - plus at every trial clear, and every ten seconds of play to keep
+the time current. A write goes one card step per frame (mount, check, open and
+write, close), so the game never stands still for it. Dolphin puts a GCI
+folder's changes on disk within a second and again when it stops.
+
+Two things that went wrong on the way, for whoever touches this next:
+
+- Melee's own card work area pointer (`stc_memcard_work->work_area`) is NULL in
+  a match of any event but the Lab (the Lab's import sets it up), and mounting
+  the card with it froze the game for good. The practice code has a work area
+  of its own (and its own 32-byte aligned transfer buffer).
+- Nothing touches the card during a scene change: the scene reached is only
+  noted then, and written with the next write. The first version wrote from
+  the scene change hook and froze there too - most likely the same work area,
+  but it was not tried again.
+
 ## Combo Training (the asm event)
 
 Both of these live in

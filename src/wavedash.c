@@ -291,6 +291,7 @@ void Wavedash_Think(WavedashData *event_data, FighterData *hmn_data)
             // success
             event_data->wd_attempted++;
             event_data->wd_succeeded++;
+            event_vars->Practice_Attempt(true, 0, 0);    // Melee Lab edition
     
             // check for perfect
             int perfect_frame = (int)hmn_data->attr.jump_startup_time + 1;
@@ -312,6 +313,7 @@ void Wavedash_Think(WavedashData *event_data, FighterData *hmn_data)
                 hmn_data->state_id == ASID_ESCAPEAIR)) {
             // failure
             event_data->wd_attempted++;
+            event_vars->Practice_Attempt(false, 0, 0);   // Melee Lab edition
             SFX_PlayCommon(3);
             event_data->result = 0;
         }

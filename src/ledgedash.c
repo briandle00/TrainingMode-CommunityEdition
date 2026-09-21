@@ -396,6 +396,8 @@ void Ledgedash_HUDThink(LedgedashData *event_data, FighterData *hmn_data)
             sprintf(galint_text, "-");
         }
         event_data->hud.total_count++;
+        // Melee Lab edition: the same count, for the practice results
+        event_vars->Practice_Attempt(event_data->was_successful, 0, 0);
         int success_count = event_data->hud.successful_count;
         int total_count = event_data->hud.total_count;
         float success_percent = (float)success_count/(float)total_count;
@@ -470,6 +472,7 @@ void Ledgedash_ResetThink(LedgedashData *event_data, GOBJ *hmn)
 
             // update counter hud
             event_data->hud.total_count++;
+            event_vars->Practice_Attempt(false, 0, 0);   // Melee Lab edition
             int success_count = event_data->hud.successful_count;
             int total_count = event_data->hud.total_count;
             float success_percent = (float)success_count/(float)total_count;

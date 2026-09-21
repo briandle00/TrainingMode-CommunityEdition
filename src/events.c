@@ -1,6 +1,7 @@
 #include "events.h"
 #include "savestate.h"
 #include "osds.h"
+#include "practice.h"
 #include <stdarg.h>
 
 /////////////////////
@@ -786,6 +787,9 @@ EventVars stc_event_vars = {
     .HUD_DrawActionLogBar = HUD_DrawActionLogBar,
     .HUD_DrawActionLogKey = HUD_DrawActionLogKey,
     .HUD_DrawInfoPanel = HUD_DrawInfoPanel,
+    .Practice_Row = Practice_Row,
+    .Practice_Attempt = Practice_Attempt,
+    .Practice_Save = Practice_Save,
 };
 
 static GOBJ *stc_msgmgr;
@@ -1312,6 +1316,9 @@ void EventLoad(void)
     if (event_desc->disable_hazards == 1)
         Hazards_Disable();
 
+    // Melee Lab edition: what the practice results count this as
+    Practice_EventLoad(event_desc);
+
     // Store update function
     HSD_Update *update = stc_hsd_update;
     update->onFrame = EventUpdate;
@@ -1399,6 +1406,9 @@ void EventUpdate(void)
 
     UpdateDevCamera();
 
+    // Melee Lab edition: unsaved practice results, at a quiet moment
+    Practice_Update();
+
     // This is the vanilla callback. This code handles the vanilla develop.
     // mode shortcuts. We could probably delete it if we want to.
     Develop_UpdateMatchHotkeys();
@@ -1465,11 +1475,15 @@ void OnSceneChange(void)
 #if TM_DEBUG
     TM_CreateConsole();
 #endif
+
+    // Melee Lab edition: an event Melee Lab asked for picks its fighter itself
+    Practice_SceneChange();
 };
 
 void OnBoot(void)
 {
-    // OSReport("hi this is boot\n");
+    // Melee Lab edition: straight into the trial or event Melee Lab asked for
+    Practice_Boot();
 };
 
 void OnStartMelee(void)
@@ -1591,6 +1605,7 @@ JOBJ *IDToBone(FighterData *fighter_data, JOBJ *id_as_ptr)
 void Event_IncTimer(GOBJ *gobj)
 {
     stc_event_vars.game_timer++;
+    Practice_Tick();
 }
 void TM_CreateWatermark(void)
 {

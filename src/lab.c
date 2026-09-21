@@ -6129,6 +6129,9 @@ static void Trials_Begin(void)
     Record_LoadSavestate(rec_state);
     Trials_HUDShow(true);
     Trials_HUDBuild();
+    // the practice results count attempts per trial, by the recording's name -
+    // the name Melee Lab gave it, so it knows which moment it was
+    event_vars->Practice_Row(stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : "Trial");
 }
 
 static void Trials_Go(int delta)
@@ -6183,6 +6186,10 @@ void Trials_OnRestore(void)
     // a demo loop that ran through is the checklist. (Record_Restart has already
     // reset the game timer by now, so count the frames ourselves.)
     int ran = stc_trial_frames > 30;
+    // an attempt of yours that ended without the clear (a clear has counted itself)
+    if (stc_trial_mode == TRIAL_TRY && !stc_trial_learning && stc_trial_target_n > 0 && ran
+            && !stc_trial_cleared)
+        event_vars->Practice_Attempt(false, stc_trial_progress, stc_trial_target_n);
     if ((stc_trial_mode == TRIAL_DEMO || stc_trial_learning) && ran) {
         memcpy(stc_trial_target, stc_trial_seq, sizeof(stc_trial_target));
         stc_trial_target_n = stc_trial_seq_n;
@@ -6269,6 +6276,9 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     if (stc_trial_progress == stc_trial_target_n) {
         stc_trial_cleared = true;
         SFX_PlayCommon(1);
+        // a pass is never lost to Dolphin closing: written now, while CLEAR is up
+        event_vars->Practice_Attempt(true, stc_trial_progress, stc_trial_target_n);
+        event_vars->Practice_Save();
     }
     Trials_HUDBuild();
 }
