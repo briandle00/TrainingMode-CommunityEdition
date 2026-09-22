@@ -288,6 +288,8 @@ typedef struct EventVars
     void (*Practice_Row)(const char *name);
     void (*Practice_Attempt)(int passed, int progress, int goal);
     void (*Practice_Save)(void);
+    // ...and the event's own numbers for the next attempt's run record
+    void (*Practice_Detail)(int v0, int v1, int v2);
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)

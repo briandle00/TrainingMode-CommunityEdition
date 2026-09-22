@@ -85,6 +85,7 @@ below. Four parts:
 |---|---|---|---|
 | 0x0000 | 0x38 | the request | Melee Lab |
 | 0x0100 | 0x1020 | the results: a header, then 64 rows | TM-CE |
+| 0x1120 | 0x20 | the run ring's header (version 3) | TM-CE; Melee Lab makes it |
 | 0x1200 | 8 x 0x40 | a routine's steps (version 2) | Melee Lab; TM-CE fills in status and order |
 | 0x1400 | 32 x 0x60 | event options (version 2) | Melee Lab; TM-CE fills in results |
 
@@ -103,7 +104,7 @@ results' `version` says which the build that wrote them speaks.
 |---|---|---|
 | 0x00 | char[4] | `"MLP1"` |
 | 0x04 | u32 | request id, echoed in the results |
-| 0x08 | u8 | kind: 1 trial, 2 event |
+| 0x08 | u8 | kind: 1 trial, 2 event; 0 nothing to open - the file only records runs (version 3) |
 | 0x09 | u8 | trial mode: 1 Watch Demo, 2 Try It |
 | 0x0A | u8 | 1: a clear moves on to the next trial of the set |
 | 0x0B | u8 | your fighter (external id); 0xFF: pick it on the CSS |
@@ -112,7 +113,7 @@ results' `version` says which the build that wrote them speaks.
 | 0x0E | u8 | frames without input before unsaved results are written (0: 30) |
 | 0x0F | u8 | unused, 0 |
 | 0x10 | char[32] | target: a trial's file name on the card (`TMREC_...`, the GCI header's), or an event's name in the menu (`L-Cancel Training`) |
-| 0x30 | u8 | version: 0 (version 1) or 2 |
+| 0x30 | u8 | version: 0 (version 1), 2, or 3 (the run ring) |
 | 0x31 | u8 | the CPU's fighter (external id); 0xFF: the event's own. Sheik is asked for as Zelda (18), as the Training CSS has her; 19 is read as 18 |
 | 0x32 | u8 | the CPU's costume |
 | 0x33 | u8 | frames late a timing attempt may be and still pass (Reversal, the Lab's timing overlays); a version 1 request counts with 2 |
@@ -131,7 +132,7 @@ results' `version` says which the build that wrote them speaks.
 | 0x10C | u32 | status bits: 1 booted into the target; 2 no such target, stayed in the menus; 4 the event doesn't take that CPU (it got its own); 8 some option wasn't set (see its record); 16 the routine's last step reached its goal |
 | 0x110 | u32 | rows in use |
 | 0x114 | u32 | scene it last got to: major << 8, minor |
-| 0x118 | u32 | version of the build that wrote it: 2 (0 from a version 1 build) |
+| 0x118 | u32 | version of the build that wrote it: 3 (2 before the run ring, 0 from a version 1 build) |
 | 0x11C | u8 | the routine step being played, by record index; 0xFF none |
 | 0x11D | u8 | steps whose goal was reached |
 | 0x11E | u8[2] | unused |
@@ -159,6 +160,107 @@ never loaded; 1 set; 2 no option by that name; 3 not one of its values, or out
 of its range; 4 a submenu, action or label, nothing to set; 5 the event is one
 of the older asm events, whose menus this can't walk); 0x02 unused; 0x04 path
 (char[60]); 0x40 value (char[32]).
+
+#### The run ring (version 3)
+
+Version 3 records every run of a counted event - who, where, when, and the
+event's own numbers - so Melee Lab can keep scores Refrag-style. The records
+live in a ring in the file's blocks after the first; the counters above stay
+as they were. The request's version byte is 3, the results' too. A file that
+is one block long, or has no ring header, records nothing and reads as
+before; a version 1 or 2 request still boots as it did.
+
+**Always record.** A file whose request kind is 0 (nothing to open) is there
+only to record: boot goes on to the main menu exactly as it does without the
+file, and every run of the session - free practice, any event - goes into the
+ring. Melee Lab leaves such a file on the card whenever no practice of its
+own is under way. With no file on the card nothing is recorded, and the
+build behaves as before.
+
+**The ring's header** (block 0, 0x1120 - the gap between the results and the
+steps; 32 bytes):
+
+| offset | type | |
+|---|---|---|
+| 0x1120 | char[4] | `"MLRB"`: the file has a ring |
+| 0x1124 | u32 | ring id (Melee Lab's; it keeps it from file to file) |
+| 0x1128 | u32 | the sequence number the next run gets (from 1) |
+| 0x112C | u32 | the slot the next run goes in, 0..capacity-1 |
+| 0x1130 | u32 | capacity: 256 runs a block after the first (TM-CE sets it from the file's length, at most 63 blocks of runs, a whole number of blocks) |
+| 0x1134 | u16 | boots: one more every boot with the ring; a run carries it, so runs of one sitting share it |
+| 0x1136 | u16 | unused |
+| 0x1138 | u32 | dropped: runs lost because the ring couldn't take them |
+| 0x113C | u32 | unused |
+
+**A run** (32 bytes, 256 to a block, slot n at block 1 + n / 256):
+
+| offset | type | |
+|---|---|---|
+| 0x00 | u64 | `OSGetTime()` as it ended: 40.5 MHz ticks since 2000-01-01, Dolphin's clock (the PC's local time) |
+| 0x08 | u32 | sequence number; 0 is an empty slot |
+| 0x0C | u32 | frames into the match (`stc_match->time_frames`) |
+| 0x10 | u8 | kind (below) |
+| 0x11 | u8 | 1 pass, 0 miss (the same judgement as the counters) |
+| 0x12 | u8 | your fighter, external id (`Fighter_GetExternalID`) |
+| 0x13 | u8 | stage, external id |
+| 0x14 | u8 | the CPU's fighter, external id; 0xFF none |
+| 0x15 | u8 | flags: 1 a request-booted sitting, 2 a routine's step |
+| 0x16 | u16 | the ring's boots when it was made |
+| 0x18 | s32 | v0 |
+| 0x1C | s16 | v1 |
+| 0x1E | s16 | v2 |
+
+**What each event records** (kind: one record is ... ; v0, v1, v2):
+
+| kind | a record is | v0 | v1 | v2 |
+|---|---|---|---|---|
+| 1 L-Cancel Training | an aerial landing the counter counts | the press nearest the window (the last at or before landing, else the first after), in frames from the landing frame: the window is -6..0, below it early, above it late | the landing's action state (which aerial) | flags: 1 edge cancel, 2 no press, 4 the aerial hit something (hitlag during it), 8 fastfalled |
+| 2 Ledgedash Training | a ledgedash the counter counts | GALINT: intangible frames left; negative, frames vulnerable; -99 past 24 | the airdodge's angle x 10, 0 without one | 0 when it got as far as landing; a miss before: 1 died, 2 the airdodge ran out, 3 a ledge action, 4 on the ground some other way |
+| 3 Wavedash Training | a wavedash (or a failed one) | the airdodge's frame, counted from the jump | its angle x 10 | the frame a perfect one comes out on |
+| 4 Edgeguard Training | a launch that resolves (D-Pad left's reset isn't one) | frames from the launch | how it ended - 1 the CPU died, 2 you died, 3 it grabbed the ledge, 4 knocked down on stage, 5 actionable on stage, 6 actionable high above - plus the angle << 8 | the knockback |
+| 5 Eggs-ercise | a timed minute | eggs | your saved best before it | 0 |
+| 6 Slalom | a timed minute | poles passed (Slalom has no finish line: it counts poles in a minute, no gates to miss) | your saved best before it | 0 |
+| 7 Shined Blind | the ten seconds | shines | your saved best before it | 0 |
+| 8 Amsah-Tech, 9 Ledgetech Training | a hit that put you in hitstun | frames from it to the tech or the miss | the state it ended in (a tech, `DownBound`, ...; -1 you died) | 0 |
+| 10 Reversal Training | shieldstun ending | frames after your first actionable frame | the state you acted into; -1 hit first | the late frames allowed |
+| 11 Combo Training | a combo | hits | damage it did (percent) | frames it lasted |
+| 12 Act OoLag, 13 Fastfall Timing, 14 Act OoHitstun | the overlay's message about you | the frame it showed | frames late (frame - 1) | the late frames allowed |
+| 15 Trial (Try It) | an attempt | checklist moves landed in order | moves on the checklist | 0 |
+
+An event reports its own numbers through `event_vars->Practice_Detail(v0, v1,
+v2)` just before `Practice_Attempt`; without it a record's v0 and v1 are the
+attempt's progress and goal.
+
+**How it's kept.** RAM holds the head block (read from the card at boot, so
+runs of an earlier sitting in it are kept) and, once that fills, the full one
+until a write has put it on the card - two 8 KB buffers. A write now puts
+block 0 (with the ring's header), the full block if there is one, and the
+head block on the card, one after the other in the same card steps as
+before. While a write is under way new runs wait in a queue of 64; after it
+they go in. Starting a block clears it, so the ring holds capacity - 255 runs
+for certain and capacity at best; a run that finds the full block still
+unwritten (256 runs with no write between - the idle rule writes long
+before) is dropped and counted. `src/practice_ring.inc` is the ring's pure
+part, which the host test runs.
+
+**Capacity.** Melee Lab's file is 16 blocks by default (a setting, 4-64):
+15 x 256 = 3,840 runs, 3,585 for certain - about an hour and a half of
+L-Cancel Training's landings at a steady 40 a minute, between two reads.
+Melee Lab reads the ring when Training Mode closes, at start-up and before it
+writes a practice file; a longer spell of free practice with Melee Lab never
+started laps the ring, and the oldest runs go (the reader sees the gap in
+sequence numbers).
+
+**Melee's own save is never asked for** by any of this: records and writes use
+the practice code's own card calls and work area. What always-record changes
+in a normal boot: the card is mounted and the file read at boot (that was so
+in every boot of this build already), and while playing our file is written
+at quiet moments, one step a frame. The crash in Melee's save (below) was
+seen in sessions a request booted; whether it happens in a normal boot too is
+not known - no save could be forced there without a controller - so it is on
+the owner's list. If our write were under way when the Lab's own recording
+import or export mounts the card, that could collide; it was so for trial
+clears already.
 
 #### Booting into it
 
@@ -364,7 +466,10 @@ Things that went wrong on the way, or might, for whoever touches this next:
 `tests/run_host_tests.sh` builds `tests/practice_menu_test.c` with the PC's
 gcc and runs it: the option lookup and value parsing from
 `src/practice_menu.inc` against a menu shaped like the Lab's and Edgeguard's,
-and the file layout from `src/practice.h` against the offsets above. Melee
+the file layout from `src/practice.h` against the offsets above, and the run
+ring (`src/practice_ring.inc`) over three laps of a four-block ring: every
+run of the newest capacity - 255 on the card exactly once, the slot wrapping,
+and runs past two unwritten blocks dropped and counted. Melee
 Lab's side (`practice.py`) has its own tests against fixture card files.
 
 Checked live (a throwaway Dolphin copy with no controller bound, the request

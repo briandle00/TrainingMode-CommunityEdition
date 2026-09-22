@@ -2,6 +2,9 @@
 #include "practice.h"
 #include <stddef.h>
 
+// the run ring: its pure parts, which the host test runs too
+#include "practice_ring.inc"
+
 // Melee Lab edition, the practice loop: boot straight into what Melee Lab asked
 // for, and keep a tally of how it goes on the card for Melee Lab to read after
 // Dolphin closes. Part of the event menu file, which stays loaded from boot to
@@ -84,6 +87,19 @@ static int stc_css_run_fighter, stc_css_run_cpu; // what the CSS proc under way 
 // the match being played
 static int stc_in_lab = false;
 static int stc_obs_kind = -1;           // an asm event being watched (its JumpTableIndex)
+static int stc_rec_kind = 0;            // what this match's attempts record as (PRACTICE_REC_*)
+static int stc_detail_set = false;      // the event's own numbers for the next attempt
+static int stc_detail[3];
+
+// the run ring (version 3): on when the file has one (practice_ring.inc)
+static int stc_ring_on = false;
+static PracticeRingState stc_ring;
+static int stc_ring_dirty = false;      // the head block has runs not on the card yet
+static int stc_file_blocks = 1;         // the file's length, in blocks
+static u8 stc_ring_raw[2][PRACTICE_SIZE + 32];
+#define PRACTICE_PENDING 64             // runs made while a write has the card
+static PracticeRecord stc_pending[PRACTICE_PENDING];
+static int stc_pending_n = 0;
 
 // The card library's work area (CARD_WORKAREA_SIZE, 5 blocks) and the file's
 // buffer, both our own. Melee's work area pointer is only set up in some scenes:
@@ -102,6 +118,11 @@ static void *Practice_WorkArea(void)
 static u8 *Practice_Buffer(void)
 {
     return (u8 *)(((u32)stc_practice_buf_raw + 31) & ~31);
+}
+
+static u8 *Practice_RingBuffer(int i)
+{
+    return (u8 *)(((u32)stc_ring_raw[i] + 31) & ~31);
 }
 
 static void Practice_Wait(void)
@@ -143,6 +164,7 @@ static int Practice_Transfer(int write)
     CARDFileInfo info;
     if (CARDOpen(0, PRACTICE_FILENAME, &info) != CARD_RESULT_READY)
         return false;
+    stc_file_blocks = info.length / PRACTICE_SIZE;
     u8 *buffer = Practice_Buffer();
     if (write) {
         memcpy(buffer, &stc_practice, PRACTICE_SIZE);
@@ -156,16 +178,98 @@ static int Practice_Transfer(int write)
     return ok;
 }
 
-// At boot, waiting on the card is fine - nothing is on screen yet.
-static void Practice_WriteNow(void)
+// What a write puts on the card: block 0 (a snapshot of the request, results
+// and the ring's header), then the ring's full block and head block if they
+// have runs the card hasn't. The ring's buffers are written as they are: no
+// run goes in them while a write is under way (Practice_RecordRun queues it).
+typedef struct PracticeWriteItem
+{
+    int block;
+    u8 *buf;
+} PracticeWriteItem;
+static PracticeWriteItem stc_pw_items[3];
+static int stc_pw_n = 0, stc_pw_i = 0;
+static int stc_pw_has_full = false;
+
+static void Practice_BuildWrites(void)
 {
     stc_practice.res.writes++;
-    if (Practice_Mount(0)) {
-        Practice_Transfer(true);
-        Practice_Unmount(0);
+    memcpy(Practice_Buffer(), &stc_practice, PRACTICE_SIZE);
+    stc_pw_items[0] = (PracticeWriteItem){ 0, Practice_Buffer() };
+    stc_pw_n = 1;
+    stc_pw_has_full = false;
+    if (stc_ring_on) {
+        if (stc_ring.full_block >= 0) {
+            stc_pw_items[stc_pw_n++] = (PracticeWriteItem){ stc_ring.full_block,
+                                                           stc_ring.buf[stc_ring.full_buf] };
+            stc_pw_has_full = true;
+        }
+        if (stc_ring_dirty)
+            stc_pw_items[stc_pw_n++] = (PracticeWriteItem){ stc_ring.cur_block,
+                                                           stc_ring.buf[stc_ring.cur] };
+        stc_ring_dirty = false;
     }
+    for (int i = 0; i < stc_pw_n; i++)
+        DCFlushRange(stc_pw_items[i].buf, PRACTICE_SIZE);
     stc_practice_dirty = false;
     stc_practice_idle = 0;
+}
+
+// a write done: the full block's buffer is free; or not: all of it again
+static void Practice_WriteDone(int ok)
+{
+    if (ok) {
+        if (stc_pw_has_full)
+            PracticeRing_Written(&stc_ring);
+    } else {
+        stc_practice_dirty = true;
+        if (stc_ring_on)
+            stc_ring_dirty = true;
+    }
+    stc_pw_has_full = false;
+}
+
+// runs made while the card was busy, into the ring now
+static void Practice_DrainPending(void)
+{
+    for (int i = 0; i < stc_pending_n; i++) {
+        if (PracticeRing_Append(&stc_ring, &stc_pending[i]))
+            stc_ring_dirty = true;
+        stc_practice_dirty = true;
+    }
+    stc_pending_n = 0;
+}
+
+// At boot, waiting on the card is fine - nothing is on screen yet. (And at a
+// match's very end, Practice_SaveNow.)
+static void Practice_WriteNow(void)
+{
+    Practice_BuildWrites();
+    int ok = false;
+    if (Practice_Mount(0)) {
+        CARDFileInfo info;
+        if (CARDOpen(0, PRACTICE_FILENAME, &info) == CARD_RESULT_READY) {
+            ok = true;
+            for (int i = 0; i < stc_pw_n && ok; i++)
+                ok = CARDWrite(&info, stc_pw_items[i].buf, PRACTICE_SIZE,
+                               stc_pw_items[i].block * PRACTICE_SIZE) == CARD_RESULT_READY;
+            CARDClose(&info);
+        }
+        Practice_Unmount(0);
+    }
+    Practice_WriteDone(ok);
+    Practice_DrainPending();
+}
+
+// one block of the file, at boot (the ring's head block)
+static int Practice_ReadBlock(int block, u8 *buf)
+{
+    CARDFileInfo info;
+    if (CARDOpen(0, PRACTICE_FILENAME, &info) != CARD_RESULT_READY)
+        return false;
+    int ok = CARDRead(&info, buf, PRACTICE_SIZE, block * PRACTICE_SIZE) == CARD_RESULT_READY;
+    CARDClose(&info);
+    return ok;
 }
 
 // Anywhere else a write goes in steps, one per frame, so the game never stands
@@ -197,14 +301,11 @@ static void Practice_WriteStart(void)
     s32 mem_size, sector_size;
     if (CARDProbeEx(0, &mem_size, &sector_size) != CARD_RESULT_READY)
         return;
-    stc_practice.res.writes++;
-    memcpy(Practice_Buffer(), &stc_practice, PRACTICE_SIZE);
-    stc_practice_dirty = false;
-    stc_practice_idle = 0;
+    Practice_BuildWrites();
     stc_pw_done = 0;
     TMLOG("practice: write %d\n", stc_practice.res.writes);
     if (CARDMountAsync(0, Practice_WorkArea(), 0, Practice_CardDone) != CARD_RESULT_READY) {
-        stc_practice_dirty = true;
+        Practice_WriteDone(false);
         return;
     }
     stc_pw_state = PW_MOUNT;
@@ -226,7 +327,8 @@ static void Practice_WriteStep(void)
         break;
     case PW_CHECK:
         if (ok && CARDOpen(0, PRACTICE_FILENAME, &stc_pw_info) == CARD_RESULT_READY) {
-            if (CARDWriteAsync(&stc_pw_info, Practice_Buffer(), PRACTICE_SIZE, 0, Practice_CardDone)
+            stc_pw_i = 0;
+            if (CARDWriteAsync(&stc_pw_info, stc_pw_items[0].buf, PRACTICE_SIZE, 0, Practice_CardDone)
                     == CARD_RESULT_READY) {
                 stc_pw_state = PW_WRITE;
                 return;
@@ -235,14 +337,22 @@ static void Practice_WriteStep(void)
         }
         break;
     case PW_WRITE:
+        // the next block of this write, or the end of it
+        if (ok && ++stc_pw_i < stc_pw_n) {
+            PracticeWriteItem *it = &stc_pw_items[stc_pw_i];
+            if (CARDWriteAsync(&stc_pw_info, it->buf, PRACTICE_SIZE, it->block * PRACTICE_SIZE,
+                               Practice_CardDone) == CARD_RESULT_READY)
+                return;
+            ok = false;
+        }
         CARDClose(&stc_pw_info);
         break;
     }
     // done, or given up on: either way the card is let go of
-    if (!ok || stc_pw_state != PW_WRITE)
-        stc_practice_dirty = true;
+    Practice_WriteDone(ok && stc_pw_state == PW_WRITE);
     CARDUnmount(0);
     stc_pw_state = PW_IDLE;
+    Practice_DrainPending();
 }
 
 // a file on the card by its name, as the import screen numbers them
@@ -448,6 +558,36 @@ static int Practice_Begin(void)
     return false;
 }
 
+// The ring, if the file has one: its header checked, and the block the next
+// run goes in read into RAM (it may have runs of a sitting before). With the
+// card mounted, at boot.
+static void Practice_RingBoot(void)
+{
+    PracticeRing *h = &stc_practice.ring;
+    stc_ring_on = false;
+    if (strncmp(h->magic, "MLRB", 4) != 0 || stc_file_blocks < 2)
+        return;
+    int blocks = stc_file_blocks < PRACTICE_BLOCKS_MAX ? stc_file_blocks : PRACTICE_BLOCKS_MAX;
+    u32 cap = (blocks - 1) * PRACTICE_REC_PER_BLOCK;
+    if (h->capacity == 0 || h->capacity > cap)
+        h->capacity = cap;
+    h->capacity -= h->capacity % PRACTICE_REC_PER_BLOCK;
+    if (h->capacity < PRACTICE_REC_PER_BLOCK)
+        return;
+    if (h->slot >= h->capacity)
+        h->slot = 0;
+    if (h->next_seq == 0)
+        h->next_seq = 1;
+    stc_ring.hdr = h;
+    stc_ring.buf[0] = Practice_RingBuffer(0);
+    stc_ring.buf[1] = Practice_RingBuffer(1);
+    PracticeRing_Start(&stc_ring);
+    if (!Practice_ReadBlock(stc_ring.cur_block, stc_ring.buf[0]))
+        return;                   // not the ring we thought: leave it be
+    h->boots++;
+    stc_ring_on = true;
+}
+
 // Runs at the end of the boot memory card screen, which has just asked for the
 // main menu. With a request on the card, ask for Event Mode instead, with the
 // event already picked - its CSS is the first thing that comes up.
@@ -470,6 +610,7 @@ void Practice_Boot(void)
             s->target[sizeof(s->target) - 1] = 0;
             stc_fileno[i] = s->kind == PRACTICE_TRIAL ? Practice_FindFile(0, s->target) : -1;
         }
+        Practice_RingBoot();
     }
     Practice_Unmount(0);
     if (!valid)
@@ -490,6 +631,13 @@ void Practice_Boot(void)
         }
         for (int i = 0; i < PRACTICE_OPTIONS; i++)
             stc_practice.options[i].result = PRACTICE_OPT_PENDING;
+    }
+
+    // Nothing asked for (kind 0): the file is there to record every run. Boot
+    // goes on to the main menu exactly as it would without it.
+    if (req->kind == PRACTICE_NONE) {
+        Practice_WriteNow();
+        return;
     }
 
     // the routine's order: as written, or shuffled (the boot RNG is the same
@@ -687,9 +835,58 @@ static void Practice_NextStep(void)
     Match_EndVS();
 }
 
-static void Practice_AttemptRow(int row_i, int passed, int progress, int goal)
+// A run into the ring (when there is one): who, where, when, and the event's
+// own numbers. Made while a write has the card, it waits in stc_pending.
+static void Practice_RecordRun(int kind, int passed, int v0, int v1, int v2)
 {
-    if (!stc_practice_on || row_i < 0)
+    if (!stc_ring_on || kind == PRACTICE_REC_NONE)
+        return;
+    PracticeRecord rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.ticks = OSGetTime();
+    rec.frame = stc_match->time_frames;
+    rec.kind = kind;
+    rec.result = passed ? 1 : 0;
+    GOBJ *hmn = Fighter_GetGObj(0);
+    GOBJ *cpu = Fighter_GetGObj(1);
+    rec.fighter = hmn ? Fighter_GetExternalID(((FighterData *)hmn->userdata)->ply) : 0xFF;
+    rec.cpu = cpu ? Fighter_GetExternalID(((FighterData *)cpu->userdata)->ply) : 0xFF;
+    rec.stage = Stage_GetExternalID();
+    rec.flags = (stc_cur != NULL ? PRACTICE_REC_REQUESTED : 0) | (stc_step >= 0 ? PRACTICE_REC_ROUTINE : 0);
+    rec.boot = stc_practice.ring.boots;
+    rec.v0 = v0;
+    rec.v1 = v1 < -32768 ? -32768 : v1 > 32767 ? 32767 : v1;
+    rec.v2 = v2 < -32768 ? -32768 : v2 > 32767 ? 32767 : v2;
+    if (stc_pw_state != PW_IDLE) {
+        if (stc_pending_n < PRACTICE_PENDING)
+            stc_pending[stc_pending_n++] = rec;
+        else
+            stc_practice.ring.dropped++;
+    } else if (PracticeRing_Append(&stc_ring, &rec)) {
+        stc_ring_dirty = true;
+    }
+    stc_practice_dirty = true;
+}
+
+// the event's own numbers for its next attempt's run (instead of progress, goal)
+void Practice_Detail(int v0, int v1, int v2)
+{
+    stc_detail[0] = v0;
+    stc_detail[1] = v1;
+    stc_detail[2] = v2;
+    stc_detail_set = true;
+}
+
+static void Practice_AttemptRow(int row_i, int kind, int passed, int progress, int goal)
+{
+    if (!stc_practice_on)
+        return;
+    if (stc_detail_set)
+        Practice_RecordRun(kind, passed, stc_detail[0], stc_detail[1], stc_detail[2]);
+    else
+        Practice_RecordRun(kind, passed, progress, goal, 0);
+    stc_detail_set = false;
+    if (row_i < 0)
         return;
     PracticeRow *row = &stc_practice.res.rows[row_i];
     row->attempts++;
@@ -711,7 +908,7 @@ static void Practice_AttemptRow(int row_i, int passed, int progress, int goal)
 
 void Practice_Attempt(int passed, int progress, int goal)
 {
-    Practice_AttemptRow(stc_practice_row, passed, progress, goal);
+    Practice_AttemptRow(stc_practice_row, stc_rec_kind, passed, progress, goal);
 }
 
 // a timing pass is at most this many frames late
@@ -723,11 +920,11 @@ int Practice_LateFrames(void)
 // The Lab's timing overlays, counted off the message they put on screen: all
 // three print "Frame N" with frame 1 the first frame you could have, so N - 1
 // is how late it was. Each gets a row of its own, next to the Lab's.
-static const struct { const char *prefix; const char *row; } stc_osd_counts[] = {
-    { "Act OoWait\n", "Training Lab: Act OoLag" },       // the Act OoLag toggle
-    { "Act OoAutocancel\n", "Training Lab: Act OoLag" }, // (the same toggle)
-    { "Fastfall\n", "Training Lab: Fastfall Timing" },
-    { "Act OoHitstun\n", "Training Lab: Act OoHitstun" },
+static const struct { const char *prefix; const char *row; int rec; } stc_osd_counts[] = {
+    { "Act OoWait\n", "Training Lab: Act OoLag", PRACTICE_REC_ACTOOLAG },  // the Act OoLag toggle
+    { "Act OoAutocancel\n", "Training Lab: Act OoLag", PRACTICE_REC_ACTOOLAG }, // (the same)
+    { "Fastfall\n", "Training Lab: Fastfall Timing", PRACTICE_REC_FASTFALL },
+    { "Act OoHitstun\n", "Training Lab: Act OoHitstun", PRACTICE_REC_ACTOOHITSTUN },
 };
 
 int Practice_OSDKind(const char *format)
@@ -753,7 +950,9 @@ void Practice_OSDMessage(int queue_num, int kind, int value)
     if (late < 0)
         late = 0;
     int n = Practice_LateFrames();
-    Practice_AttemptRow(Practice_RowIndex(stc_osd_counts[kind].row), late <= n, 0, n);
+    Practice_Detail(value, late, n);
+    Practice_AttemptRow(Practice_RowIndex(stc_osd_counts[kind].row), stc_osd_counts[kind].rec,
+                        late <= n, 0, n);
 }
 
 // write now, without waiting for a quiet moment (a trial's clear)
@@ -863,8 +1062,37 @@ static void Practice_ApplyOptions(EventMenu *menu)
 // the asm events have no C of their own to count with: watch the fighters
 static void Practice_WatchThink(GOBJ *gobj);
 
+// what an event's attempts record as
+static int Practice_RecKind(EventDesc *desc)
+{
+    static const struct { const char *file; int kind; } files[] = {
+        { "lcancel", PRACTICE_REC_LCANCEL }, { "ledgedash", PRACTICE_REC_LEDGEDASH },
+        { "wavedash", PRACTICE_REC_WAVEDASH }, { "edgeguard", PRACTICE_REC_EDGEGUARD },
+        { "eggs", PRACTICE_REC_EGGS }, { "slalom", PRACTICE_REC_SLALOM },
+        { "lab", PRACTICE_REC_TRIAL },
+    };
+    if (desc->eventFile != NULL) {
+        for (u32 i = 0; i < countof(files); i++) {
+            if (strncmp(desc->eventFile, files[i].file, 16) == 0)
+                return files[i].kind;
+        }
+        return PRACTICE_REC_NONE;
+    }
+    switch (desc->jumpTableIndex)
+    {
+    case JUMP_MULTISHINE: return PRACTICE_REC_SHINE;
+    case JUMP_AMSAHTECH: return PRACTICE_REC_AMSAH;
+    case JUMP_LEDGETECH: return PRACTICE_REC_LEDGETECH;
+    case JUMP_REVERSAL: return PRACTICE_REC_REVERSAL;
+    case JUMP_COMBO: return PRACTICE_REC_COMBO;
+    }
+    return PRACTICE_REC_NONE;
+}
+
 void Practice_EventLoad(EventDesc *desc)
 {
+    stc_rec_kind = Practice_RecKind(desc);
+    stc_detail_set = false;
     if (stc_practice_staged != NULL) {
         stc_practice_staged->stage = -1;
         stc_practice_staged = NULL;
@@ -908,6 +1136,7 @@ static int stc_w_open = false;
 static int stc_w_frames = 0;
 static int stc_w_count = 0;
 static int stc_w_best = 0;
+static float stc_w_pct0 = 0, stc_w_pct_top = 0;   // a combo's percent at its start, and its top
 
 // the match timer, as the asm events read it (MatchInfo_LoadSeconds and
 // MatchInfo_LoadSubSeconds in ASM/Globals.s)
@@ -949,11 +1178,13 @@ static void Practice_WatchTech(FighterData *h)
     } else {
         stc_w_frames++;
         if (Practice_IsTech(st)) {
+            Practice_Detail(stc_w_frames, st, 0);
             Practice_Attempt(true, 0, 0);
             stc_w_open = false;
         } else if (st == ASID_DOWNBOUNDU || st == ASID_DOWNBOUNDD || h->flags.dead
                 || stc_w_frames > 300
                 || (!hitstun && !h->flags.hitlag && !Practice_InDamage(st))) {
+            Practice_Detail(stc_w_frames, h->flags.dead ? -1 : st, 0);
             Practice_Attempt(false, 0, 0);
             stc_w_open = false;
         }
@@ -1000,15 +1231,18 @@ static void Practice_WatchOoS(FighterData *h)
         if (st == ASID_GUARDSETOFF) {
             stc_w_open = OOS_STUN; // hit again before acting
         } else if (h->flags.hitstun || h->flags.dead || Practice_InDamage(st)) {
+            Practice_Detail(stc_w_frames, -1, n);
             Practice_Attempt(false, 0, n);
             stc_w_open = OOS_IDLE;
         } else if (st == ASID_GUARDON || st == ASID_GUARD || st == ASID_GUARDOFF
                 || st == ASID_GUARDREFLECT) {
             if (++stc_w_frames > 60) {
+                Practice_Detail(stc_w_frames, st, n);
                 Practice_Attempt(false, 0, n);
                 stc_w_open = OOS_IDLE;
             }
         } else {
+            Practice_Detail(stc_w_frames, st, n);
             Practice_Attempt(stc_w_frames <= n, 0, n);
             stc_w_open = OOS_IDLE;
         }
@@ -1031,18 +1265,30 @@ static void Practice_WatchCombo(FighterData *c)
         if (hit) {
             stc_w_open = true;
             stc_w_count = 1;
+            stc_w_frames = 0;
+            stc_w_pct0 = stc_w_prev_percent;
+            stc_w_pct_top = pct;
         }
-    } else if (c->flags.dead) {
-        Practice_Attempt(true, stc_w_count, 0);
-        stc_w_open = false;
-    } else if (pct < stc_w_prev_percent - 0.01f) {
-        Practice_Attempt(false, stc_w_count, 0); // put back to a saved position
-        stc_w_open = false;
-    } else if (hit) {
-        stc_w_count++;
-    } else if (!Practice_Stuck(c)) {
-        Practice_Attempt(false, stc_w_count, 0);
-        stc_w_open = false;
+    } else {
+        stc_w_frames++;
+        if (!c->flags.dead && pct > stc_w_pct_top)
+            stc_w_pct_top = pct;
+        int damage = (int)(stc_w_pct_top - stc_w_pct0);
+        if (c->flags.dead) {
+            Practice_Detail(stc_w_count, damage, stc_w_frames);
+            Practice_Attempt(true, stc_w_count, 0);
+            stc_w_open = false;
+        } else if (pct < stc_w_prev_percent - 0.01f) {
+            Practice_Detail(stc_w_count, damage, stc_w_frames);
+            Practice_Attempt(false, stc_w_count, 0); // put back to a saved position
+            stc_w_open = false;
+        } else if (hit) {
+            stc_w_count++;
+        } else if (!Practice_Stuck(c)) {
+            Practice_Detail(stc_w_count, damage, stc_w_frames);
+            Practice_Attempt(false, stc_w_count, 0);
+            stc_w_open = false;
+        }
     }
     stc_w_prev_percent = pct;
 }
@@ -1083,6 +1329,7 @@ static void Practice_WatchThink(GOBJ *gobj)
 void Practice_MatchStart(void)
 {
     stc_obs_kind = -1;
+    stc_rec_kind = PRACTICE_REC_NONE;
     stc_advance = -1;
     stc_in_lab = false;
     stc_options_due = false;

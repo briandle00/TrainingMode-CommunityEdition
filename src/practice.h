@@ -17,7 +17,7 @@
 
 #define PRACTICE_FILENAME "MLPRACTICE"
 #define PRACTICE_SIZE 8192                 // one card block
-#define PRACTICE_VERSION 2                 // what this build reads and writes
+#define PRACTICE_VERSION 3                 // what this build reads and writes
 #define PRACTICE_ROWS 64
 #define PRACTICE_STEPS 8
 #define PRACTICE_OPTIONS 32
@@ -25,6 +25,9 @@
 #define PRACTICE_OPTIONS_AT 0x1400
 #define PRACTICE_IDLE_FRAMES 30            // when the request leaves it at 0
 #define PRACTICE_LATE_V1 2                 // frames late a timing pass allows in a v1 request
+#define PRACTICE_RING_AT 0x1120            // the run ring's header (version 3)
+#define PRACTICE_REC_PER_BLOCK 256         // 32-byte run records in an 8 KB block
+#define PRACTICE_BLOCKS_MAX 64             // a longer file's extra blocks are left alone
 
 enum PracticeKind
 {
@@ -157,12 +160,71 @@ typedef struct PracticeOption
     char value[32];     // 0x40 as the menu shows it: "Play Sound", "On", "104"
 } PracticeOption;       // 0x60
 
+// Version 3: every run of a counted event, as a record in a ring that fills
+// the file's blocks after the first. The ring's header sits in block 0's gap
+// between the results and the steps (0x1120). Melee Lab makes the file that
+// long, and drains the ring by sequence number.
+typedef struct PracticeRing
+{
+    char magic[4];      // 0x00 "MLRB": the file has a ring (blocks 1..n-1)
+    u32 ring_id;        // 0x04 Melee Lab's, so it can tell this ring from another's
+    u32 next_seq;       // 0x08 the sequence number the next record gets (from 1)
+    u32 slot;           // 0x0C where the next record goes: 0..capacity-1
+    u32 capacity;       // 0x10 records the ring holds: 256 a block after the first
+    u16 boots;          // 0x14 one more every boot: runs of one sitting share it
+    u16 pad;            // 0x16
+    u32 dropped;        // 0x18 records lost because the ring couldn't take them
+    u32 reserved;       // 0x1C
+} PracticeRing;         // 0x20
+
+enum PracticeRecordKind
+{
+    PRACTICE_REC_NONE,
+    PRACTICE_REC_LCANCEL,       // 1 an aerial landing in L-Cancel Training
+    PRACTICE_REC_LEDGEDASH,     // 2 a ledgedash
+    PRACTICE_REC_WAVEDASH,      // 3 a wavedash
+    PRACTICE_REC_EDGEGUARD,     // 4 an Edgeguard Training launch, resolved
+    PRACTICE_REC_EGGS,          // 5 an Eggs-ercise minute
+    PRACTICE_REC_SLALOM,        // 6 a Slalom minute
+    PRACTICE_REC_SHINE,         // 7 a Shined Blind run
+    PRACTICE_REC_AMSAH,         // 8 an Amsah-Tech hit
+    PRACTICE_REC_LEDGETECH,     // 9 a Ledgetech hit
+    PRACTICE_REC_REVERSAL,      // 10 a hit on your shield in Reversal Training
+    PRACTICE_REC_COMBO,         // 11 a combo in Combo Training
+    PRACTICE_REC_ACTOOLAG,      // 12 the Lab's Act OoLag overlay
+    PRACTICE_REC_FASTFALL,      // 13 the Lab's Fastfall Timing overlay
+    PRACTICE_REC_ACTOOHITSTUN,  // 14 the Lab's Act OoHitstun overlay
+    PRACTICE_REC_TRIAL,         // 15 a Trial attempt (Try It)
+};
+
+#define PRACTICE_REC_REQUESTED 0x01   // flags: the sitting was booted by a request
+#define PRACTICE_REC_ROUTINE 0x02     // ...in a routine's step
+
+// one run (32 bytes); v0..v2 are the event's own, see CHANGES.md
+typedef struct PracticeRecord
+{
+    u64 ticks;          // 0x00 OSGetTime when it ended: 40.5 MHz ticks since 2000-01-01
+    u32 seq;            // 0x08 its sequence number (0: an empty slot)
+    u32 frame;          // 0x0C frames into the match (the match's own count)
+    u8 kind;            // 0x10 PracticeRecordKind
+    u8 result;          // 0x11 1 pass, 0 miss
+    u8 fighter;         // 0x12 your fighter (external id)
+    u8 stage;           // 0x13 stage (external id)
+    u8 cpu;             // 0x14 the CPU's fighter (external id); 0xFF none
+    u8 flags;           // 0x15 PRACTICE_REC_*
+    u16 boot;           // 0x16 the ring's boots when it was made
+    s32 v0;             // 0x18
+    s16 v1;             // 0x1C
+    s16 v2;             // 0x1E
+} PracticeRecord;       // 0x20
+
 typedef struct PracticeFile
 {
     PracticeRequest req;                                             // 0x0000
     u8 pad[0x100 - sizeof(PracticeRequest)];
     PracticeResults res;                                             // 0x0100
-    u8 pad2[PRACTICE_STEPS_AT - 0x100 - sizeof(PracticeResults)];
+    PracticeRing ring;                                               // 0x1120
+    u8 pad2[PRACTICE_STEPS_AT - PRACTICE_RING_AT - sizeof(PracticeRing)];
     PracticeStep steps[PRACTICE_STEPS];                              // 0x1200
     PracticeOption options[PRACTICE_OPTIONS];                        // 0x1400
 } PracticeFile;
@@ -177,6 +239,7 @@ void Practice_Tick(void);
 void Practice_Row(const char *name);
 void Practice_Attempt(int passed, int progress, int goal);
 void Practice_Save(void);
+void Practice_Detail(int v0, int v1, int v2);
 int Practice_OSDKind(const char *format);
 void Practice_OSDMessage(int queue_num, int kind, int value);
 

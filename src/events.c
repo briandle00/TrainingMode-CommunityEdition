@@ -790,6 +790,7 @@ EventVars stc_event_vars = {
     .Practice_Row = Practice_Row,
     .Practice_Attempt = Practice_Attempt,
     .Practice_Save = Practice_Save,
+    .Practice_Detail = Practice_Detail,
 };
 
 static GOBJ *stc_msgmgr;
