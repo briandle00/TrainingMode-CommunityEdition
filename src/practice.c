@@ -164,7 +164,11 @@ static int Practice_Transfer(int write)
     CARDFileInfo info;
     if (CARDOpen(0, PRACTICE_FILENAME, &info) != CARD_RESULT_READY)
         return false;
-    stc_file_blocks = info.length / PRACTICE_SIZE;
+    // the file's length, as its directory entry has it (CARDOpen's own length
+    // field came back as one block for a longer file)
+    CARDStat stat;
+    stc_file_blocks = CARDGetStatus(0, info.fileNo, &stat) == CARD_RESULT_READY
+        ? (int)(stat.length / PRACTICE_SIZE) : 1;
     u8 *buffer = Practice_Buffer();
     if (write) {
         memcpy(buffer, &stc_practice, PRACTICE_SIZE);

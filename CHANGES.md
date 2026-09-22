@@ -240,7 +240,9 @@ before. While a write is under way new runs wait in a queue of 64; after it
 they go in. Starting a block clears it, so the ring holds capacity - 255 runs
 for certain and capacity at best; a run that finds the full block still
 unwritten (256 runs with no write between - the idle rule writes long
-before) is dropped and counted. `src/practice_ring.inc` is the ring's pure
+before) is dropped and counted. The file's length comes from its directory entry (`CARDGetStatus`):
+`CARDOpen`'s `CARDFileInfo.length` said one block for a 16-block file, and
+the ring stayed off until this was found live. `src/practice_ring.inc` is the ring's pure
 part, which the host test runs.
 
 **Capacity.** Melee Lab's file is 16 blocks by default (a setting, 4-64):
@@ -471,6 +473,12 @@ ring (`src/practice_ring.inc`) over three laps of a four-block ring: every
 run of the newest capacity - 255 on the card exactly once, the slot wrapping,
 and runs past two unwritten blocks dropped and counted. Melee
 Lab's side (`practice.py`) has its own tests against fixture card files.
+
+Checked live, version 3: a request-booted Eggs-ercise and Slalom each record
+their minute (kind 5 and 6, frame 3600, Fox, Battlefield / Final Destination,
+the request flag, the wall clock's time, sequence numbers carried on from
+the file's header), and a kind-0 file boots to the event select screen as
+without it, with the ring armed (its boots count 1).
 
 Checked live (a throwaway Dolphin copy with no controller bound, the request
 written by Melee Lab's `practice.py`, the results read back after it closed):
