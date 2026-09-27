@@ -293,6 +293,9 @@ typedef struct EventVars
     // ...and whether the request's options are still to be set (an event
     // whose first frame does something the options change waits for them)
     int (*Practice_OptionsDue)(void);
+    // ...and "write the results now and wait for it", for a count made as
+    // the match ends (Eggs-ercise's and Slalom's minute)
+    void (*Practice_SaveNow)(void);
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)

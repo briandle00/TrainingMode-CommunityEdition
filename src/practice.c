@@ -983,7 +983,7 @@ void Practice_Save(void)
 // and outside a match nothing of ours writes. A write already under way is
 // finished first. The game stands still for the card's time (a third of a
 // second), at a moment it is ending anyway.
-static void Practice_SaveNow(void)
+void Practice_SaveNow(void)
 {
     if (!stc_practice_on)
         return;

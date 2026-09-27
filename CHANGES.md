@@ -501,7 +501,7 @@ one too: an airdodge up from jumpsquat), Ledgedash (GALINT 11-12 straight off
 the reset, none after waiting), Reversal (frame 1 after shieldstun and 12
 late), the Lab's Fastfall Timing and Act OoLag overlays, Shined Blind's
 shines, Combo Training's hits and a kill; a trial as a routine step works.
-Three things they found, fixed on `practice-loop-f-e2e`:
+Four things they found, fixed on `practice-loop-f-e2e`:
 
 - **Act OoLag counted every act twice.** The Act OoWait overlay puts its
   message up on two frames running for one act, and each was an attempt:
@@ -516,6 +516,12 @@ Three things they found, fixed on `practice-loop-f-e2e`:
   280-300 request's first launch went out at the default strength. Edgeguard
   now does its first-frame setup on the first frame the options are in
   (`event_vars->Practice_OptionsDue`, a new entry at the end of EventVars).
+- **Eggs-ercise's and Slalom's minute could be lost.** The run is counted on
+  the frame the match ends (`Match_EndImmediate`), and a write goes one step
+  a frame only in a match - while the ten-second write falls on that very
+  frame (3600). Seen: 23 eggs, a new best, came back as 0 attempts. Both now
+  write at once and wait for it, as Shined Blind does
+  (`event_vars->Practice_SaveNow`, after `Practice_OptionsDue`).
 
 Still not passed by a script: Amsah-Tech and Ledgetech's techs. Every hit
 counts as an attempt, but the stick the game reads during the hitlag (down

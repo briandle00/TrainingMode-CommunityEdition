@@ -241,6 +241,7 @@ void Practice_Attempt(int passed, int progress, int goal);
 void Practice_Save(void);
 void Practice_Detail(int v0, int v1, int v2);
 int Practice_OptionsDue(void);
+void Practice_SaveNow(void);
 int Practice_OSDKind(const char *format);
 void Practice_OSDMessage(int queue_num, int kind, int value);
 
