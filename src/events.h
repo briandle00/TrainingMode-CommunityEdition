@@ -290,6 +290,9 @@ typedef struct EventVars
     void (*Practice_Save)(void);
     // ...and the event's own numbers for the next attempt's run record
     void (*Practice_Detail)(int v0, int v1, int v2);
+    // ...and whether the request's options are still to be set (an event
+    // whose first frame does something the options change waits for them)
+    int (*Practice_OptionsDue)(void);
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)

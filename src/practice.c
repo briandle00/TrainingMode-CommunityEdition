@@ -950,6 +950,18 @@ void Practice_OSDMessage(int queue_num, int kind, int value)
     GOBJ *hmn = Fighter_GetGObj(0);
     if (hmn == NULL || ((FighterData *)hmn->userdata)->ply != queue_num)
         return;                   // the CPU's own overlay
+    // One act, one count. The Act OoWait overlay puts its message up on two
+    // frames running for a single act (its check looks back over the last
+    // six states, and Wait is still among them the frame after) - the same
+    // kind and the same frame number a frame apart. Seen live: four jumps
+    // out of Wait came back as eight attempts.
+    static int last_kind = -1, last_value = -1, last_timer = -100;
+    int now = event_vars->game_timer;
+    if (kind == last_kind && value == last_value && now - last_timer <= 2 && now >= last_timer)
+        return;
+    last_kind = kind;
+    last_value = value;
+    last_timer = now;
     int late = value - 1;
     if (late < 0)
         late = 0;
@@ -1125,6 +1137,17 @@ void Practice_EventReady(EventMenu *menu)
     stc_options_due = true;
 }
 
+// The options are set on the match's first frame unless our own write has
+// the card then - and the write the boot starts is often still going on that
+// frame, so they come a few frames late. An event that acts on its first
+// frame (Edgeguard's first launch) asks this and waits: seen live, the first
+// launch of a Custom 280-300 knockback request went out at the default
+// strength.
+int Practice_OptionsDue(void)
+{
+    return stc_practice_on && stc_options_due;
+}
+
 ////////////////////////
 /// Asm event watch  ///
 ////////////////////////
@@ -1278,7 +1301,11 @@ static void Practice_WatchCombo(FighterData *c)
         if (!c->flags.dead && pct > stc_w_pct_top)
             stc_w_pct_top = pct;
         int damage = (int)(stc_w_pct_top - stc_w_pct0);
-        if (c->flags.dead) {
+        // dead as soon as it is in a dead state: a star KO spends its first
+        // frames in DeadUpStar without the dead flag, and out of hitstun,
+        // which used to end the combo there as a miss (seen live: an up-smash
+        // at 180% that star-KO'd came back a miss)
+        if (c->flags.dead || (st >= ASID_DEADDOWN && st <= ASID_DEADUPFALLHITCAMERAICE)) {
             Practice_Detail(stc_w_count, damage, stc_w_frames);
             Practice_Attempt(true, stc_w_count, 0);
             stc_w_open = false;

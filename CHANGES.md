@@ -493,6 +493,37 @@ event picked. Not checked (they need a controller): passes by play in each
 event, the timing overlays' counts, Reversal and Combo Training's counting,
 a trial as a routine step.
 
+Checked with a controller since: Melee Lab's end-to-end tests
+(`tests/test_e2e_tmce.py` there) play each event on a pipe controller, timed
+by the game's frames read from its RAM, and compare the card with what was
+played. Passes and misses as played, exactly: L-Cancel, Wavedash (a failed
+one too: an airdodge up from jumpsquat), Ledgedash (GALINT 11-12 straight off
+the reset, none after waiting), Reversal (frame 1 after shieldstun and 12
+late), the Lab's Fastfall Timing and Act OoLag overlays, Shined Blind's
+shines, Combo Training's hits and a kill; a trial as a routine step works.
+Three things they found, fixed on `practice-loop-f-e2e`:
+
+- **Act OoLag counted every act twice.** The Act OoWait overlay puts its
+  message up on two frames running for one act, and each was an attempt:
+  four jumps out of Wait came back as eight. `Practice_OSDMessage` now drops
+  the same kind with the same frame number within two frames.
+- **A star KO in Combo Training was a miss.** The victim spends the star
+  KO's first frames in DeadUpStar out of hitstun and without the dead flag,
+  and the watch ended the combo there. The dead states now count as dead.
+- **Edgeguard's first launch ignored the options.** The options wait until
+  our own card write is done, the boot's write is usually still going on
+  the match's first frame, and Edgeguard launches on that frame: a Custom
+  280-300 request's first launch went out at the default strength. Edgeguard
+  now does its first-frame setup on the first frame the options are in
+  (`event_vars->Practice_OptionsDue`, a new entry at the end of EventVars).
+
+Still not passed by a script: Amsah-Tech and Ledgetech's techs. Every hit
+counts as an attempt, but the stick the game reads during the hitlag (down
+for Amsah's ASDI, in toward the wall for Ledgetech) changes nothing - the
+launch is the same to the unit with the stick held or neutral - so the tech
+never happens. Whether that is these asm events or the scripted input is for
+a check with a real controller.
+
 ### Edgeguard Training: Side
 
 A `Side` option (Random / Left / Right) above Exit: Random is the event as it

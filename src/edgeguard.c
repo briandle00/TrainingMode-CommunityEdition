@@ -292,8 +292,16 @@ void Event_Init(GOBJ *gobj) {
 
 void Event_Think(GOBJ *menu) {
     // For some reason, Savestate_Save crashes in Event_Init.
-    // So we need to init on first think frame.
-    if (event_vars->game_timer == 1) {
+    // So we need to init on first think frame - the first one after a
+    // Melee Lab request's options are set, so the first launch has them
+    // (they can come a few frames into the match)
+    static int started = false;
+    if (event_vars->game_timer <= 1)
+        started = false;
+    if (!started) {
+        if (event_vars->Practice_OptionsDue && event_vars->Practice_OptionsDue())
+            return;
+        started = true;
         event_vars->Savestate_Save_v1(event_vars->savestate, Savestate_Silent);
         Reset();
     }
