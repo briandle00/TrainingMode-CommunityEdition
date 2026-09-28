@@ -5893,12 +5893,75 @@ static int stc_trial_grabbed = false;
 static int stc_trial_frames = 0;        // frames played since the last restore
 static int stc_trial_killed = false;    // the demo's kill: the checklist ends there
 
+// The punish Melee Lab says this Trial is about (its practice request, version
+// 4): a line on the panel, "WD OoS > grab", and the proving run as steps -
+// "Shield", "Wavedash OoS", "Grab" - which are then the checklist, in place of
+// the hits the demo lands: every one ticked off from the game as it's done,
+// in order, whatever else happens in between. A step the game can't tell is
+// shown "(watch the demo)" and never waited on. The step record is the
+// file's (PracticePunishStep in practice.h); these are its numbers.
+#define TRIAL_STEPS 8
+#define TRIAL_CHECK_WATCH 0      // not told from the game
+#define TRIAL_CHECK_HIT 1        // a hit or grab with the move `arg` lands
+#define TRIAL_CHECK_SHIELD 2     // in shield
+#define TRIAL_CHECK_JUMP 3       // jumpsquat starts
+#define TRIAL_CHECK_WAVEDASH 4   // jumpsquat, airdodge, landing (execution.py's wavedash)
+#define TRIAL_CHECK_WAVELAND 5   // an airdodge that lands, not a wavedash
+#define TRIAL_CHECK_DASH 6       // a dash starts
+#define TRIAL_CHECK_RUN 7        // a run starts
+#define TRIAL_CHECK_LCANCEL 8    // an aerial lands L-cancelled
+#define TRIAL_CHECK_FASTFALL 9   // a fastfall
+#define TRIAL_CHECK_SHIELDDROP 10 // through a platform out of shield
+#define TRIAL_CHECK_PLATDROP 11  // through a platform
+#define TRIAL_CHECK_DOUBLEJUMP 12 // a double jump
+#define TRIAL_CHECK_STATE 13     // the action state `arg` starts
+#define TRIAL_STEP_OOS 0x01      // out of shield
+#define TRIAL_STEP_JC 0x02       // a hit's move out of jumpsquat
+#define TRIAL_STEP_BACK 0x04     // a dash back the other way
+// Melee Lab's stats count the same things with the same numbers
+// (execution.py): an airdodge within 8 frames of the jumpsquat's first
+// frame that lands within 10 is a wavedash; one that lands within 12 and
+// isn't, a waveland; a dash the other way within 30 frames, a dash back; a
+// press within 7 frames before an aerial lands, an L-cancel (Slippi's flag,
+// and lcancel.c's).
+#define TRIAL_WD_FROM_JUMP 8
+#define TRIAL_WD_TO_GROUND 10
+#define TRIAL_WL_TO_GROUND 12
+#define TRIAL_DASH_BACK 30
+#define TRIAL_LCANCEL 7
+#define TRIAL_HIST 8
+typedef struct TrialStep
+{
+    u8 check;
+    u8 flags;
+    u16 arg;
+    char label[20];
+} TrialStep;             // PracticePunishStep, byte for byte
+static const char *stc_trial_punish = NULL;     // the line; NULL: no punish for this Trial
+static TrialStep stc_trial_steps[TRIAL_STEPS];
+static int stc_trial_steps_n = 0;       // > 0: the checklist is these steps
+static int stc_trial_step_pos = 0;      // Try It: the step to do next (its index)
+static int stc_trial_demo_pos = 0;      // the demo: the step it has got to
+static u16 stc_trial_hist[TRIAL_HIST];  // the human's last states, newest first
+static u16 stc_trial_hist_frames[TRIAL_HIST]; // frames after the first spent in each
+static int stc_trial_dash_dir = 0;      // the last dash's way (-1, 1; 0 none) and when
+static int stc_trial_dash_frame = 0;
+static int stc_trial_fastfall = false;  // fastfalling on the last frame
+
 #define TRIAL_HUD_ROWS 6         // moves shown at once (the panel's height)
+#define TRIAL_HUD_TEXT 32
 static GOBJ *stc_trial_hud = NULL;
-static char stc_trial_hud_label[TRIAL_HUD_ROWS + 1][24];
-static char stc_trial_hud_info[TRIAL_HUD_ROWS + 1][24];
-static const char *stc_trial_hud_labelp[TRIAL_HUD_ROWS + 1];
-static const char *stc_trial_hud_infop[TRIAL_HUD_ROWS + 1];
+// a row of the panel: its label (grey) over its info (black). One array of
+// them, so what the panel says can be read back out of RAM in one place (the
+// end-to-end tests do).
+typedef struct TrialPanelRow
+{
+    char label[TRIAL_HUD_TEXT];
+    char info[TRIAL_HUD_TEXT];
+} TrialPanelRow;
+static TrialPanelRow stc_trial_panel[TRIAL_HUD_ROWS + 2];
+static const char *stc_trial_hud_labelp[TRIAL_HUD_ROWS + 2];
+static const char *stc_trial_hud_infop[TRIAL_HUD_ROWS + 2];
 static int stc_trial_hud_rows = 0;
 
 static TrialEntry stc_trials[TRIAL_SET_MAX];
@@ -5927,7 +5990,10 @@ static int Trials_MoveClass(int state)
     if (ASID_ATTACK100START <= state && state <= ASID_ATTACK100END) return ASID_ATTACK100START;
     if (ASID_ATTACKS3HI <= state && state <= ASID_ATTACKS3LW) return ASID_ATTACKS3S;
     if (ASID_ATTACKS4HI <= state && state <= ASID_ATTACKS4LW) return ASID_ATTACKS4S;
-    if (state == ASID_CATCHDASH) return ASID_CATCH;
+    // a grab is one move from the reach to the hold (a grab lands as it pulls in)
+    if (state == ASID_CATCHDASH || state == ASID_CATCHPULL || state == ASID_CATCHDASHPULL
+            || state == ASID_CATCHWAIT)
+        return ASID_CATCH;
     if (state == ASID_CLIFFATTACKSLOW) return ASID_CLIFFATTACKQUICK;
     if (state == ASID_DOWNATTACKD) return ASID_DOWNATTACKU;
     return state;
@@ -5971,7 +6037,7 @@ static const char *Trials_MoveName(int move)
 static void Trials_HUDBuild(void)
 {
     int n = 0;
-    char *label = stc_trial_hud_label[n], *info = stc_trial_hud_info[n];
+    char *label = stc_trial_panel[n].label, *info = stc_trial_panel[n].info;
     if (stc_trials_cur >= 0 && stc_trials_n > 0)
         sprintf(label, "Trial %d/%d", stc_trials_cur + 1, stc_trials_n);
     else
@@ -5981,40 +6047,84 @@ static void Trials_HUDBuild(void)
     else if (stc_trial_learning || stc_trial_target_n < 0)
         sprintf(info, "watch the demo");
     else if (stc_trial_target_n == 0)
-        sprintf(info, "no hits to copy");
+        sprintf(info, stc_trial_steps_n > 0 ? "watch the demo" : "no hits to copy");
     else
-        sprintf(info, "%d of %d landed", stc_trial_progress, stc_trial_target_n);
+        sprintf(info, stc_trial_steps_n > 0 ? "%d of %d done" : "%d of %d landed",
+                stc_trial_progress, stc_trial_target_n);
     n++;
 
-    // the moves: a window around the one to land next, so a long trial still fits
-    int total = stc_trial_learning || stc_trial_target_n < 0 ? stc_trial_seq_n : stc_trial_target_n;
-    const u16 *moves = stc_trial_learning || stc_trial_target_n < 0 ? stc_trial_seq : stc_trial_target;
-    int first = 0;
-    if (total > TRIAL_HUD_ROWS) {
-        first = stc_trial_progress - TRIAL_HUD_ROWS / 2;
-        if (first > total - TRIAL_HUD_ROWS) first = total - TRIAL_HUD_ROWS;
-        if (first < 0) first = 0;
-    }
-    for (int i = first; i < total && n <= TRIAL_HUD_ROWS; i++, n++) {
-        sprintf(stc_trial_hud_label[n], "%d. %s", i + 1, Trials_MoveName(moves[i]));
-        if (stc_trial_learning || stc_trial_target_n < 0)
-            sprintf(stc_trial_hud_info[n], "in the demo");
-        else if (i < stc_trial_progress)
-            sprintf(stc_trial_hud_info[n], "done");
-        else if (i == stc_trial_progress)
-            sprintf(stc_trial_hud_info[n], "<- next");
-        else
-            sprintf(stc_trial_hud_info[n], " ");
-    }
-    if (n == 1) {       // nothing to list yet
-        sprintf(stc_trial_hud_label[n], "  ");
-        sprintf(stc_trial_hud_info[n], stc_trial_target_n == 0 ? "get where it ends up" : "...");
+    // the punish Melee Lab sent it with, in a line
+    if (stc_trial_punish != NULL && stc_trial_punish[0]) {
+        sprintf(stc_trial_panel[n].label, "Punish");
+        int k = 0;
+        for (; k < TRIAL_HUD_TEXT - 1 && stc_trial_punish[k]; k++)
+            stc_trial_panel[n].info[k] = stc_trial_punish[k];
+        stc_trial_panel[n].info[k] = 0;
         n++;
     }
-    for (int i = 0; i < n; i++) {
-        stc_trial_hud_labelp[i] = stc_trial_hud_label[i];
-        stc_trial_hud_infop[i] = stc_trial_hud_info[i];
+    int top = n;
+    int rows = TRIAL_HUD_ROWS - (top - 1);      // the punish's line takes one of them
+    int demo = stc_trial_learning || stc_trial_target_n < 0;
+
+    // Melee Lab's steps: each one, ticked as the demo does it or as you do
+    if (stc_trial_steps_n > 0) {
+        int at = demo ? stc_trial_demo_pos : stc_trial_step_pos;
+        int first = 0;
+        if (stc_trial_steps_n > rows) {
+            first = at - rows / 2;
+            if (first > stc_trial_steps_n - rows) first = stc_trial_steps_n - rows;
+            if (first < 0) first = 0;
+        }
+        int next = at;
+        while (next < stc_trial_steps_n && stc_trial_steps[next].check == TRIAL_CHECK_WATCH)
+            next++;
+        for (int i = first; i < stc_trial_steps_n && n < top + rows; i++, n++) {
+            TrialStep *s = &stc_trial_steps[i];
+            sprintf(stc_trial_panel[n].label, "%d. %s", i + 1, s->label);
+            const char *say = " ";
+            if (s->check == TRIAL_CHECK_WATCH)
+                say = "(watch the demo)";
+            else if (i < at)
+                say = demo ? "in the demo" : "done";
+            else if (i == next && !demo)
+                say = "<- next";
+            sprintf(stc_trial_panel[n].info, "%s", say);
+        }
+        goto rows_done;
     }
+
+    // the moves: a window around the one to land next, so a long trial still fits
+    int total = demo ? stc_trial_seq_n : stc_trial_target_n;
+    const u16 *moves = demo ? stc_trial_seq : stc_trial_target;
+    int first = 0;
+    if (total > rows) {
+        first = stc_trial_progress - rows / 2;
+        if (first > total - rows) first = total - rows;
+        if (first < 0) first = 0;
+    }
+    for (int i = first; i < total && n < top + rows; i++, n++) {
+        sprintf(stc_trial_panel[n].label, "%d. %s", i + 1, Trials_MoveName(moves[i]));
+        if (demo)
+            sprintf(stc_trial_panel[n].info, "in the demo");
+        else if (i < stc_trial_progress)
+            sprintf(stc_trial_panel[n].info, "done");
+        else if (i == stc_trial_progress)
+            sprintf(stc_trial_panel[n].info, "<- next");
+        else
+            sprintf(stc_trial_panel[n].info, " ");
+    }
+    if (n == top) {     // nothing to list yet
+        sprintf(stc_trial_panel[n].label, "  ");
+        sprintf(stc_trial_panel[n].info, stc_trial_target_n == 0 ? "get where it ends up" : "...");
+        n++;
+    }
+rows_done:
+    for (int i = 0; i < n; i++) {
+        stc_trial_hud_labelp[i] = stc_trial_panel[i].label;
+        stc_trial_hud_infop[i] = stc_trial_panel[i].info;
+    }
+    for (int i = n; i < TRIAL_HUD_ROWS + 2; i++)
+        stc_trial_panel[i].label[0] = stc_trial_panel[i].info[0] = 0;   // rows not on the panel
     stc_trial_hud_rows = n;
 }
 
@@ -6115,6 +6225,16 @@ static void Trials_Scan(void)
 // set the recordings up for the current mode and start the moment
 static void Trials_Begin(void)
 {
+    // the punish Melee Lab sent with this Trial, if it sent one
+    const char *punish = NULL;
+    const void *steps = NULL;
+    int n = event_vars->Practice_Punish(stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : NULL,
+                                        &punish, &steps);
+    stc_trial_punish = n >= 0 ? punish : NULL;
+    stc_trial_steps_n = n > TRIAL_STEPS ? TRIAL_STEPS : (n > 0 ? n : 0);
+    if (stc_trial_steps_n > 0)
+        memcpy(stc_trial_steps, steps, stc_trial_steps_n * sizeof(TrialStep));
+
     stc_trial_target_n = -1;
     stc_trial_learning = stc_trial_mode == TRIAL_TRY;
     int hmn_playback = stc_trial_mode == TRIAL_DEMO || stc_trial_learning;
@@ -6191,8 +6311,16 @@ void Trials_OnRestore(void)
             && !stc_trial_cleared)
         event_vars->Practice_Attempt(false, stc_trial_progress, stc_trial_target_n);
     if ((stc_trial_mode == TRIAL_DEMO || stc_trial_learning) && ran) {
-        memcpy(stc_trial_target, stc_trial_seq, sizeof(stc_trial_target));
-        stc_trial_target_n = stc_trial_seq_n;
+        if (stc_trial_steps_n > 0) {
+            // Melee Lab's steps are the checklist: every one to be told from the game
+            int need = 0;
+            for (int i = 0; i < stc_trial_steps_n; i++)
+                need += stc_trial_steps[i].check != TRIAL_CHECK_WATCH;
+            stc_trial_target_n = need;
+        } else {
+            memcpy(stc_trial_target, stc_trial_seq, sizeof(stc_trial_target));
+            stc_trial_target_n = stc_trial_seq_n;
+        }
     }
     // Try It: the demo has played once, now it's yours
     if (stc_trial_learning && ran) {
@@ -6208,7 +6336,211 @@ void Trials_OnRestore(void)
     stc_trial_lasthit = -1;
     stc_trial_grabbed = false;
     stc_trial_killed = false;
+    stc_trial_step_pos = 0;
+    stc_trial_demo_pos = 0;
+    for (int i = 0; i < TRIAL_HIST; i++) {
+        stc_trial_hist[i] = 0xFFFF;
+        stc_trial_hist_frames[i] = 0;
+    }
+    stc_trial_dash_dir = 0;
+    stc_trial_fastfall = false;
     Trials_HUDBuild();
+}
+
+static int Trials_Shield(int state)
+{
+    return ASID_GUARDON <= state && state <= ASID_GUARDREFLECT;
+}
+
+// What the human did on this frame, for Melee Lab's steps
+typedef struct TrialEvents
+{
+    int jump, wavedash, waveland, dash, run, lcancel, fastfall, shielddrop, platdrop,
+        doublejump, shield, hit;
+    int jump_flags, wavedash_flags, dash_flags, hit_flags;
+    int state;          // an action state started on this frame; -1 none
+    int hit_move;       // the landed hit's move (Trials_MoveClass)
+} TrialEvents;
+
+// the human's state history (stc_trial_hist, newest first): 1 when the state
+// has just changed, or begun again (again: a dash back out of a dash is the
+// same action state, facing the other way)
+static int Trials_History(int state, int again)
+{
+    if (state == stc_trial_hist[0] && !again) {
+        if (stc_trial_hist_frames[0] < 0xFFFF)
+            stc_trial_hist_frames[0]++;
+        return false;
+    }
+    for (int i = TRIAL_HIST - 1; i > 0; i--) {
+        stc_trial_hist[i] = stc_trial_hist[i - 1];
+        stc_trial_hist_frames[i] = stc_trial_hist_frames[i - 1];
+    }
+    stc_trial_hist[0] = state;
+    stc_trial_hist_frames[0] = 0;
+    return true;
+}
+
+// frames a history entry lasted
+static int Trials_Lasted(int k)
+{
+    return stc_trial_hist_frames[k] + 1;
+}
+
+// What the state that just started finishes. The same rules as Melee Lab's
+// stats (execution.py): a wavedash is jumpsquat, an airdodge starting within
+// 8 frames of the jumpsquat's first frame, landing (LandingFallSpecial) within
+// 10 frames of the airdodge; a waveland, any other airdodge landing within 12.
+static void Trials_Transition(FighterData *hmn_data, TrialEvents *e)
+{
+    const u16 *h = stc_trial_hist;
+    int s = h[0];
+    e->state = s;
+    if (s == ASID_KNEEBEND) {
+        e->jump = true;
+        e->jump_flags = Trials_Shield(h[1]) ? TRIAL_STEP_OOS : 0;
+    }
+    if (s == ASID_LANDINGFALLSPECIAL && h[1] == ASID_ESCAPEAIR) {
+        int k = 2, from_jump = 0;
+        if (h[k] == ASID_JUMPF || h[k] == ASID_JUMPB) {
+            from_jump += Trials_Lasted(k);
+            k++;
+        }
+        if (h[k] == ASID_KNEEBEND && from_jump + Trials_Lasted(k) <= TRIAL_WD_FROM_JUMP
+                && Trials_Lasted(1) <= TRIAL_WD_TO_GROUND) {
+            e->wavedash = true;
+            e->wavedash_flags = Trials_Shield(h[k + 1]) ? TRIAL_STEP_OOS : 0;
+        } else if (Trials_Lasted(1) <= TRIAL_WL_TO_GROUND) {
+            e->waveland = true;
+        }
+    }
+    if (s == ASID_DASH) {
+        int dir = hmn_data->facing_direction < 0 ? -1 : 1;
+        e->dash = true;
+        if (stc_trial_dash_dir && dir != stc_trial_dash_dir
+                && stc_trial_frames - stc_trial_dash_frame <= TRIAL_DASH_BACK)
+            e->dash_flags = TRIAL_STEP_BACK;
+        stc_trial_dash_dir = dir;
+        stc_trial_dash_frame = stc_trial_frames;
+    }
+    if (s == ASID_RUN)
+        e->run = true;
+    if (s == ASID_JUMPAERIALF || s == ASID_JUMPAERIALB)
+        e->doublejump = true;
+    if (s == ASID_PASS) {
+        if (Trials_Shield(h[1]))
+            e->shielddrop = true;
+        else
+            e->platdrop = true;
+    }
+    // the game L-cancels a landing with L, R or Z pressed in the 7 frames before it
+    if (ASID_LANDINGAIRN <= s && s <= ASID_LANDINGAIRLW
+            && hmn_data->input.timer_trigger_any_ignore_hitlag < TRIAL_LCANCEL)
+        e->lcancel = true;
+}
+
+// A hit's move started out of shield (straight, or out of jumpsquat) or out
+// of jumpsquat: the states before the first of the move's own
+static int Trials_HitFlags(int move)
+{
+    const u16 *h = stc_trial_hist;
+    int k = 0;
+    while (k < TRIAL_HIST && Trials_MoveClass(h[k]) != move)
+        k++;
+    while (k + 1 < TRIAL_HIST && Trials_MoveClass(h[k + 1]) == move)
+        k++;
+    if (k + 1 >= TRIAL_HIST)
+        return 0;
+    int flags = 0, before = h[k + 1];
+    if (before == ASID_KNEEBEND) {
+        flags |= TRIAL_STEP_JC;
+        before = k + 2 < TRIAL_HIST ? h[k + 2] : 0xFFFF;
+    }
+    if (Trials_Shield(before))
+        flags |= TRIAL_STEP_OOS;
+    return flags;
+}
+
+// does what happened on this frame do step s? (its flags asked for, at least)
+static int Trials_StepDone(const TrialStep *s, const TrialEvents *e)
+{
+    int want = s->flags;
+    switch (s->check)
+    {
+    case TRIAL_CHECK_HIT:
+        return e->hit && e->hit_move == Trials_MoveClass(s->arg) && (e->hit_flags & want) == want;
+    case TRIAL_CHECK_SHIELD: return e->shield;
+    case TRIAL_CHECK_JUMP: return e->jump && (e->jump_flags & want) == want;
+    case TRIAL_CHECK_WAVEDASH: return e->wavedash && (e->wavedash_flags & want) == want;
+    case TRIAL_CHECK_WAVELAND: return e->waveland;
+    case TRIAL_CHECK_DASH: return e->dash && (e->dash_flags & want) == want;
+    case TRIAL_CHECK_RUN: return e->run;
+    case TRIAL_CHECK_LCANCEL: return e->lcancel;
+    case TRIAL_CHECK_FASTFALL: return e->fastfall;
+    case TRIAL_CHECK_SHIELDDROP: return e->shielddrop;
+    case TRIAL_CHECK_PLATDROP: return e->platdrop;
+    case TRIAL_CHECK_DOUBLEJUMP: return e->doublejump;
+    case TRIAL_CHECK_STATE: return e->state >= 0 && e->state == s->arg;
+    }
+    return false;       // TRIAL_CHECK_WATCH: never
+}
+
+// the next step to be told from the game, from `at` on (the ones to watch are skipped)
+static int Trials_NextStep(int at)
+{
+    while (at < stc_trial_steps_n && stc_trial_steps[at].check == TRIAL_CHECK_WATCH)
+        at++;
+    return at;
+}
+
+// the next thing on the checklist is in: tick it, and clear on the last one
+static void Trials_Tick(void)
+{
+    stc_trial_progress++;
+    if (stc_trial_progress == stc_trial_target_n) {
+        stc_trial_cleared = true;
+        SFX_PlayCommon(1);
+        // a pass is never lost to Dolphin closing: written now, while CLEAR is up
+        event_vars->Practice_Attempt(true, stc_trial_progress, stc_trial_target_n);
+        event_vars->Practice_Save();
+    }
+    Trials_HUDBuild();
+}
+
+// Melee Lab's steps on this frame: the demo's run through them (Watch Demo,
+// Try It's first loop), or yours (Try It) - in order, one a frame, whatever
+// else happens in between
+static void Trials_Steps(FighterData *hmn_data, int changed, int landed, int move)
+{
+    TrialEvents e;
+    memset(&e, 0, sizeof(e));
+    e.state = -1;
+    if (changed)
+        Trials_Transition(hmn_data, &e);
+    int ff = hmn_data->flags.is_fastfall;
+    e.fastfall = ff && !stc_trial_fastfall;
+    stc_trial_fastfall = ff;
+    e.shield = Trials_Shield(hmn_data->state_id);
+    if (landed) {
+        e.hit = true;
+        e.hit_move = move;
+        e.hit_flags = Trials_HitFlags(move);
+    }
+    if (stc_trial_learning || stc_trial_target_n < 0 || stc_trial_mode == TRIAL_DEMO) {
+        int at = Trials_NextStep(stc_trial_demo_pos);
+        if (at < stc_trial_steps_n && Trials_StepDone(&stc_trial_steps[at], &e)) {
+            stc_trial_demo_pos = at + 1;
+            Trials_HUDBuild();
+        }
+        return;
+    }
+    if (stc_trial_mode != TRIAL_TRY || stc_trial_target_n <= 0)
+        return;
+    int at = Trials_NextStep(stc_trial_step_pos);
+    if (at < stc_trial_steps_n && Trials_StepDone(&stc_trial_steps[at], &e)) {
+        stc_trial_step_pos = at + 1;
+        Trials_Tick();
+    }
 }
 
 void Trials_Think(GOBJ *hmn, GOBJ *cpu)
@@ -6246,6 +6578,12 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     if (ASID_DEADDOWN <= cpu_state && cpu_state <= ASID_DEADUPFALLHITCAMERAICE)
         stc_trial_killed = true;
 
+    // the human's states, for Melee Lab's steps
+    int state = hmn_data->state_id;
+    int redash = state == ASID_DASH && stc_trial_hist[0] == ASID_DASH && stc_trial_dash_dir
+        && (hmn_data->facing_direction < 0 ? -1 : 1) != stc_trial_dash_dir;
+    int changed = Trials_History(state, redash);
+
     // the same test as the CPU counter options: a new attack instance put the
     // CPU in hitlag, or the CPU has just been grabbed
     int landed = false;
@@ -6257,10 +6595,16 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     if (grabbed && !stc_trial_grabbed)
         landed = true;
     stc_trial_grabbed = grabbed;
+    int move = landed ? Trials_MoveClass(hmn_data->state_id) : -1;
+
+    // a Trial Melee Lab sent with its steps: those are the checklist
+    if (stc_trial_steps_n > 0) {
+        Trials_Steps(hmn_data, changed, landed && !stc_trial_killed, move);
+        return;
+    }
     if (!landed)
         return;
 
-    int move = Trials_MoveClass(hmn_data->state_id);
     // the checklist is every hit the demo lands, up to the end of the
     // recording or the kill, whichever comes first
     if (stc_trial_seq_n < TRIAL_MAX && !stc_trial_killed)
@@ -6272,15 +6616,7 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
         return;
     if (move != stc_trial_target[stc_trial_progress])
         return;
-    stc_trial_progress++;
-    if (stc_trial_progress == stc_trial_target_n) {
-        stc_trial_cleared = true;
-        SFX_PlayCommon(1);
-        // a pass is never lost to Dolphin closing: written now, while CLEAR is up
-        event_vars->Practice_Attempt(true, stc_trial_progress, stc_trial_target_n);
-        event_vars->Practice_Save();
-    }
-    Trials_HUDBuild();
+    Trials_Tick();
 }
 
 void Trials_ChangeMode(GOBJ *menu_gobj, int value)

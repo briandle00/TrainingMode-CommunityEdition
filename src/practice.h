@@ -10,14 +10,15 @@
 // like the GameCube, so the structs below are the file.
 //
 // Versions. A version 1 request is the first 0x30 bytes with zeros after them;
-// version 2 adds the fields from 0x30 on and the steps and options blocks.
+// version 2 adds the fields from 0x30 on and the steps and options blocks;
+// version 3 the run ring; version 4 the punish a Trial is about (0x38).
 // The magic stays "MLP1" either way, so an older build still opens what a
 // version 2 request's header names (Melee Lab writes a routine's first step
 // into the header too) and ignores the rest.
 
 #define PRACTICE_FILENAME "MLPRACTICE"
 #define PRACTICE_SIZE 8192                 // one card block
-#define PRACTICE_VERSION 3                 // what this build reads and writes
+#define PRACTICE_VERSION 4                 // what this build reads and writes
 #define PRACTICE_ROWS 64
 #define PRACTICE_STEPS 8
 #define PRACTICE_OPTIONS 32
@@ -63,6 +64,57 @@ typedef struct PracticeRequest
 } PracticeRequest;      // 0x38
 
 #define PRACTICE_ROUTINE_SHUFFLE 0x01   // play the steps in a random order
+
+// Version 4: the punish a Trial is about. Melee Lab's reversal Trials send
+// the punish Phillip found as a line - "WD OoS > grab" - right after the
+// request's header (0x38), and the proving run as a list of steps, each thing
+// it did in order - "Shield", "Wavedash OoS", "Grab" - in block 0's gap after
+// the run ring's header (0x1140). The Trial's panel says the line, and the
+// steps are its checklist instead of the hits the demo lands, each ticked
+// from the game as it's done (lab.c, Trials). All zeros: no punish, the
+// checklist is the demo's hits, as before. An older build never reads either.
+#define PRACTICE_PUNISH_STEPS 8
+#define PRACTICE_PUNISH_STEPS_AT 0x1140
+
+typedef struct PracticePunish
+{
+    char trial[32];     // 0x38 the Trial it goes with, by its recording's name (its row's)
+    char text[32];      // 0x58 the punish in a line: "WD OoS > grab"; empty: no line
+    u8 steps_n;         // 0x78 steps in use at 0x1140
+    u8 pad[7];          // 0x79
+} PracticePunish;       // 0x48, to 0x80
+
+// how a step is told from the game (PracticePunishStep.check)
+enum PracticeCheck
+{
+    PRACTICE_CHECK_WATCH,       //  0 not told: shown "(watch the demo)", never ticked, never waited on
+    PRACTICE_CHECK_HIT,         //  1 a hit or grab lands with the move `arg` (its action state)
+    PRACTICE_CHECK_SHIELD,      //  2 in shield
+    PRACTICE_CHECK_JUMP,        //  3 jumpsquat starts
+    PRACTICE_CHECK_WAVEDASH,    //  4 jumpsquat, an airdodge in 8 frames of it, landing in 10 of that
+    PRACTICE_CHECK_WAVELAND,    //  5 an airdodge that lands in 12 frames, not a wavedash
+    PRACTICE_CHECK_DASH,        //  6 a dash starts
+    PRACTICE_CHECK_RUN,         //  7 a run starts
+    PRACTICE_CHECK_LCANCEL,     //  8 an aerial lands L-cancelled
+    PRACTICE_CHECK_FASTFALL,    //  9 a fastfall
+    PRACTICE_CHECK_SHIELDDROP,  // 10 through a platform out of shield
+    PRACTICE_CHECK_PLATDROP,    // 11 through a platform, not out of shield
+    PRACTICE_CHECK_DOUBLEJUMP,  // 12 a double jump
+    PRACTICE_CHECK_STATE,       // 13 the action state `arg` starts (a roll, a spotdodge...)
+    PRACTICE_CHECK_COUNT,
+};
+
+#define PRACTICE_STEP_OOS 0x01  // out of shield: jump, wavedash, a hit's move (straight or from jumpsquat)
+#define PRACTICE_STEP_JC 0x02   // a hit's move out of jumpsquat (JC grab)
+#define PRACTICE_STEP_BACK 0x04 // a dash the other way from one before it, in 30 frames
+
+typedef struct PracticePunishStep
+{
+    u8 check;           // 0x00 PracticeCheck
+    u8 flags;           // 0x01 PRACTICE_STEP_*
+    u16 arg;            // 0x02 HIT, STATE: the action state
+    char label[20];     // 0x04 as the panel says it: "Wavedash OoS", "JC grab", "Nair"
+} PracticePunishStep;   // 0x18
 
 // one thing practised: a trial (by its recording's name) or an event
 typedef struct PracticeRow
@@ -221,10 +273,11 @@ typedef struct PracticeRecord
 typedef struct PracticeFile
 {
     PracticeRequest req;                                             // 0x0000
-    u8 pad[0x100 - sizeof(PracticeRequest)];
+    PracticePunish punish;                                           // 0x0038 (version 4)
+    u8 pad[0x100 - sizeof(PracticeRequest) - sizeof(PracticePunish)];
     PracticeResults res;                                             // 0x0100
     PracticeRing ring;                                               // 0x1120
-    u8 pad2[PRACTICE_STEPS_AT - PRACTICE_RING_AT - sizeof(PracticeRing)];
+    PracticePunishStep punish_steps[PRACTICE_PUNISH_STEPS];          // 0x1140 (version 4)
     PracticeStep steps[PRACTICE_STEPS];                              // 0x1200
     PracticeOption options[PRACTICE_OPTIONS];                        // 0x1400
 } PracticeFile;
@@ -244,5 +297,6 @@ int Practice_OptionsDue(void);
 void Practice_SaveNow(void);
 int Practice_OSDKind(const char *format);
 void Practice_OSDMessage(int queue_num, int kind, int value);
+int Practice_Punish(const char *trial, const char **text, const void **steps);
 
 #endif

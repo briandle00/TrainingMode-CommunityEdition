@@ -24,6 +24,9 @@ _Static_assert(sizeof(PracticeOption) == 0x60, "option");
 _Static_assert(offsetof(PracticeFile, steps) == PRACTICE_STEPS_AT, "steps");
 _Static_assert(offsetof(PracticeFile, options) == PRACTICE_OPTIONS_AT, "options");
 _Static_assert(sizeof(PracticeFile) == PRACTICE_SIZE, "one card block");
+_Static_assert(offsetof(PracticeFile, punish) == 0x38, "punish");
+_Static_assert(offsetof(PracticeFile, punish_steps) == PRACTICE_PUNISH_STEPS_AT, "punish steps");
+_Static_assert(sizeof(PracticePunishStep) == 0x18, "punish step");
 
 // Event Mode's major scene (Scene.EventMode in ASM/Globals.s). Its first minor
 // is the CSS; the event select screen is part of the main menu.
@@ -760,6 +763,35 @@ void Practice_Row(const char *name)
     if (!stc_practice_on)
         return;
     stc_practice_row = Practice_RowIndex(name);
+}
+
+// The punish the request says a Trial is about (version 4), for the Trial's
+// panel: its line ("" for none) and its steps (PracticePunishStep, the
+// checklist). Returns how many steps there are, or -1 when the request has no
+// punish for this Trial - any other Trial of a set, a routine, a request from
+// before version 4, a session nobody asked for. A step this build doesn't
+// know how to tell is kept, to be watched (PRACTICE_CHECK_WATCH).
+int Practice_Punish(const char *trial, const char **text, const void **steps)
+{
+    static char line[32];
+    static PracticePunishStep kept[PRACTICE_PUNISH_STEPS];
+    PracticePunish *p = &stc_practice.punish;
+    if (!stc_practice_on || stc_practice.req.version < 4 || trial == NULL
+            || (p->text[0] == 0 && p->steps_n == 0)
+            || strncmp(p->trial, trial, sizeof(p->trial) - 1) != 0)
+        return -1;
+    memcpy(line, p->text, sizeof(line));
+    line[sizeof(line) - 1] = 0;
+    int n = p->steps_n < PRACTICE_PUNISH_STEPS ? p->steps_n : PRACTICE_PUNISH_STEPS;
+    for (int i = 0; i < n; i++) {
+        kept[i] = stc_practice.punish_steps[i];
+        kept[i].label[sizeof(kept[i].label) - 1] = 0;
+        if (kept[i].check >= PRACTICE_CHECK_COUNT)
+            kept[i].check = PRACTICE_CHECK_WATCH;
+    }
+    *text = line;
+    *steps = kept;
+    return n;
 }
 
 static void Practice_Message(int color, const char *format, const char *arg)

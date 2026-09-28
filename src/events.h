@@ -296,6 +296,9 @@ typedef struct EventVars
     // ...and "write the results now and wait for it", for a count made as
     // the match ends (Eggs-ercise's and Slalom's minute)
     void (*Practice_SaveNow)(void);
+    // ...and the punish a Trial is about, from the request (version 4): its
+    // line and its steps (PracticePunishStep); -1 when there's none for this Trial
+    int (*Practice_Punish)(const char *trial, const char **text, const void **steps);
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)

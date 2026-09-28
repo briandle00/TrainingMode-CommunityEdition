@@ -51,6 +51,40 @@ next, or what Phillip did instead).
   window of six rows around the next move. It used to be a single OSD message,
   which faded a few seconds in: with nothing left on screen, a one-move trial
   looked like it was passing by itself.
+- **The punish, step by step** (Melee Lab's reversal Trials, practice file
+  version 4). A Trial Melee Lab sends as the punish for a missed reversal
+  comes with that punish in a line and with the proving run as a list of
+  steps - every movement, technique and hit it did, in order, the way a
+  fighting game's trial mode lists them (Under Night In-Birth's, say):
+  `Shield`, `Wavedash OoS`, `Grab`; `Shield`, `Jump OoS`, `Nair`. The panel
+  says the line under the Trial's row (`Punish` / `WD OoS > grab`), in Watch
+  Demo and in Try It, and the steps are the checklist in place of the hits
+  the demo lands. Each is ticked from the game on the frame it happens, in
+  order, whatever else happens in between; the header counts them
+  (`2 of 3 done`) and the last one is CLEAR. What each check is:
+  | check | ticks when |
+  |---|---|
+  | shield | you are in a shield state (GuardOn..GuardReflect) |
+  | jump | jumpsquat starts; out of shield: from a shield state |
+  | wavedash | jumpsquat, an airdodge starting within 8 frames of its first frame, landing (LandingFallSpecial) within 10 frames of the airdodge; out of shield: a shield state before the jumpsquat |
+  | waveland | an airdodge that lands within 12 frames, not a wavedash |
+  | dash | a dash starts; back: the other way from the last one, within 30 frames (a dash back out of a dash is Dash again, facing the other way) |
+  | run, double jump | the state starts |
+  | L-cancel | an aerial's landing starts with L, R or Z pressed in the 7 frames before it (`timer_trigger_any_ignore_hitlag`, as `lcancel.c`) |
+  | fastfall | the fastfall flag comes on |
+  | shield drop, platform drop | Pass starts, from a shield state or not |
+  | hit | a hit or grab lands (the CPU counter options' test) with the move asked for (`Trials_MoveClass`, which now also counts CatchPull, CatchDashPull and CatchWait as the grab); out of shield / out of jumpsquat when the states before the move's first were |
+  | state | the action state asked for starts (a spotdodge, a roll, a ledge grab, an airdodge) |
+  | watch | never: shown `(watch the demo)`, skipped - a hit from a laser or an item, which the fighter's state can't tell |
+  The numbers are Melee Lab's own stats' (`execution.py`), so a step ticks
+  here when the app would count it. They're read off the human's last eight
+  action states, kept each frame. While the demo plays, each step's row
+  says `in the demo` as the demo does it. Without a punish (any other
+  Trial, a request from before version 4) the panel and the checklist are
+  the demo's hits, as before. With the line the list shows five rows at a
+  time, so the panel is no taller. The panel's rows are one array of
+  label-and-info rows (`stc_trial_panel`) that Melee Lab's end-to-end tests
+  read out of RAM.
 - **Moving between trials**: one with the same fighters and stage loads in
   place (`Record_MemcardLoad`). Any other goes back through the import
   screen: the Lab puts the file number in `onload_fileno` and packs the card
@@ -84,8 +118,10 @@ below. Four parts:
 | offset | size | | written by |
 |---|---|---|---|
 | 0x0000 | 0x38 | the request | Melee Lab |
+| 0x0038 | 0x48 | the punish a Trial is about: its line (version 4) | Melee Lab |
 | 0x0100 | 0x1020 | the results: a header, then 64 rows | TM-CE |
 | 0x1120 | 0x20 | the run ring's header (version 3) | TM-CE; Melee Lab makes it |
+| 0x1140 | 8 x 0x18 | the punish's steps (version 4) | Melee Lab |
 | 0x1200 | 8 x 0x40 | a routine's steps (version 2) | Melee Lab; TM-CE fills in status and order |
 | 0x1400 | 32 x 0x60 | event options (version 2) | Melee Lab; TM-CE fills in results |
 
@@ -96,7 +132,10 @@ step fields. The request's magic stays `"MLP1"`: this build reads a version 1
 request exactly as before (`version` 0 there), and an older build reading a
 version 2 request opens what its header names and ignores the rest - which is
 why Melee Lab writes a routine's first step into the header as well. The
-results' `version` says which the build that wrote them speaks.
+results' `version` says which the build that wrote them speaks. Version 3
+adds the run ring; version 4 the punish at 0x38 and its steps at 0x1140,
+bytes every earlier build leaves alone (they were zero padding), so a
+version 3 build opens a version 4 Trial and counts it as it always did.
 
 **The request** (0x0000):
 
@@ -113,7 +152,7 @@ results' `version` says which the build that wrote them speaks.
 | 0x0E | u8 | frames without input before unsaved results are written (0: 30) |
 | 0x0F | u8 | unused, 0 |
 | 0x10 | char[32] | target: a trial's file name on the card (`TMREC_...`, the GCI header's), or an event's name in the menu (`L-Cancel Training`) |
-| 0x30 | u8 | version: 0 (version 1), 2, or 3 (the run ring) |
+| 0x30 | u8 | version: 0 (version 1), 2, 3 (the run ring), or 4 (the punish) |
 | 0x31 | u8 | the CPU's fighter (external id); 0xFF: the event's own. Sheik is asked for as Zelda (18), as the Training CSS has her; 19 is read as 18 |
 | 0x32 | u8 | the CPU's costume |
 | 0x33 | u8 | frames late a timing attempt may be and still pass (Reversal, the Lab's timing overlays); a version 1 request counts with 2 |
@@ -121,6 +160,28 @@ results' `version` says which the build that wrote them speaks.
 | 0x35 | u8 | routine steps in use at 0x1200 (up to 8); 0: no routine |
 | 0x36 | u8 | routine flags: bit 0, shuffle the steps |
 | 0x37 | u8 | unused, 0 |
+
+**The punish** (0x0038, version 4; all zeros: none):
+
+| offset | type | |
+|---|---|---|
+| 0x38 | char[32] | the Trial it goes with, by its recording's name (the name its results row gets) |
+| 0x58 | char[32] | the punish in a line, ASCII: `WD OoS > grab`; empty: no line |
+| 0x78 | u8 | steps in use at 0x1140 (up to 8) |
+| 0x79 | u8[7] | unused, 0 |
+
+**The punish's steps** (0x1140, version 4, in block 0's gap after the ring's
+header; 8 x 24 bytes):
+
+| offset | type | |
+|---|---|---|
+| 0x00 | u8 | check: 0 watch, 1 hit, 2 shield, 3 jump, 4 wavedash, 5 waveland, 6 dash, 7 run, 8 L-cancel, 9 fastfall, 10 shield drop, 11 platform drop, 12 double jump, 13 state; one this build doesn't know is watched |
+| 0x01 | u8 | flags: 1 out of shield, 2 out of jumpsquat, 4 a dash back |
+| 0x02 | u16 | hit, state: the action state (a hit's move as `Trials_MoveClass` groups them) |
+| 0x04 | char[20] | the row's label, ASCII: `Wavedash OoS`, `JC grab`, `Nair` |
+
+A Trial's results row counts the steps: its goal is how many there are to
+tick (the watched ones aren't), its best progress how many an attempt got.
 
 **The results** (0x0100):
 
@@ -132,7 +193,7 @@ results' `version` says which the build that wrote them speaks.
 | 0x10C | u32 | status bits: 1 booted into the target; 2 no such target, stayed in the menus; 4 the event doesn't take that CPU (it got its own); 8 some option wasn't set (see its record); 16 the routine's last step reached its goal |
 | 0x110 | u32 | rows in use |
 | 0x114 | u32 | scene it last got to: major << 8, minor |
-| 0x118 | u32 | version of the build that wrote it: 3 (2 before the run ring, 0 from a version 1 build) |
+| 0x118 | u32 | version of the build that wrote it: 4 (3 before the punish, 2 before the run ring, 0 from a version 1 build) |
 | 0x11C | u8 | the routine step being played, by record index; 0xFF none |
 | 0x11D | u8 | steps whose goal was reached |
 | 0x11E | u8[2] | unused |

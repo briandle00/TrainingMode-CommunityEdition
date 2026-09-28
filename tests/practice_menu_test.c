@@ -92,6 +92,16 @@ _Static_assert(sizeof(PracticeOption) == 0x60, "option");
 _Static_assert(offsetof(PracticeOption, path) == 0x04, "path");
 _Static_assert(offsetof(PracticeOption, value) == 0x40, "value");
 _Static_assert(sizeof(PracticeFile) == 8192, "one card block");
+// version 4: the punish a Trial is about, after the request's header
+_Static_assert(offsetof(PracticeFile, punish) == 0x38, "punish");
+_Static_assert(offsetof(PracticeFile, punish) + offsetof(PracticePunish, text) == 0x58, "punish text");
+_Static_assert(offsetof(PracticeFile, punish) + offsetof(PracticePunish, steps_n) == 0x78, "punish steps n");
+_Static_assert(sizeof(PracticePunish) == 0x48, "punish size");
+_Static_assert(offsetof(PracticeFile, punish_steps) == 0x1140, "punish steps");
+_Static_assert(sizeof(PracticePunishStep) == 0x18, "punish step");
+_Static_assert(offsetof(PracticePunishStep, arg) == 0x02, "punish step arg");
+_Static_assert(offsetof(PracticePunishStep, label) == 0x04, "punish step label");
+_Static_assert(PRACTICE_CHECK_STATE == 13, "the checks' numbers are the file's");
 // version 3: the ring's header in block 0's gap, and the 32-byte run record
 _Static_assert(offsetof(PracticeFile, ring) == 0x1120, "ring header");
 _Static_assert(sizeof(PracticeRing) == 0x20, "ring header size");
