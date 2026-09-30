@@ -86,17 +86,24 @@ int main(void)
     // 2 is in it (it counted from the start: frame 1 alone, and never seen)
     JUDGE(WD, ASID_GUARD, {ASID_GUARD, 5}, {ASID_KNEEBEND, 8}, {ASID_JUMPF, 1}, {ASID_ESCAPEAIR, 1},
           {ASID_LANDINGFALLSPECIAL, 10});
-    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 8}, {ASID_JUMPF, 5}, {ASID_ESCAPEAIR, 3},
+    // the window is Slippi's 15 frames less Fox's 3-frame jumpsquat: 12 from
+    // the first frame out of jumpsquat, frame 12 the last in it, whatever the
+    // jumpsquat - Bowser's too
+    _Static_assert(TRIAL_WD_ATTEMPT == 12, "15 - 3");
+    const int last = TRIAL_WD_ATTEMPT - 1;           // jump frames before frame 12
+    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 8}, {ASID_JUMPF, last}, {ASID_ESCAPEAIR, 3},
           {ASID_LANDINGFALLSPECIAL, 10});
-    // frame 6 is the last in the window, whatever the jumpsquat
-    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 5}, {ASID_ESCAPEAIR, 3},
+    JUDGE(WL, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 8}, {ASID_JUMPF, last + 1}, {ASID_ESCAPEAIR, 3},
           {ASID_LANDINGFALLSPECIAL, 10});
-    JUDGE(WL, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 6}, {ASID_ESCAPEAIR, 3},
+    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, last}, {ASID_ESCAPEAIR, 3},
           {ASID_LANDINGFALLSPECIAL, 10});
-    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 5},
+    JUDGE(WL, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, last + 1}, {ASID_ESCAPEAIR, 3},
           {ASID_LANDINGFALLSPECIAL, 10});
-    // a jump that came down 6 frames up with no airdodge seen is no wavedash
-    JUDGE(NO, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 6}, {ASID_LANDINGFALLSPECIAL, 10});
+    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, last},
+          {ASID_LANDINGFALLSPECIAL, 10});
+    // past the window, a jump that came down with no airdodge seen is no wavedash
+    JUDGE(NO, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, last + 1},
+          {ASID_LANDINGFALLSPECIAL, 10});
     // the airdodge that took too long to come down: 10 frames is a wavedash,
     // 11 a waveland, 13 neither
     JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 1}, {ASID_ESCAPEAIR, 10},

@@ -4,11 +4,12 @@
 // with the action states defined as their numbers.
 //
 // The same rules as Melee Lab's stats (execution.py, trial_steps.py):
-//   - a wavedash is a jumpsquat, then its airdodge within TRIAL_WD_AIRDODGE_BY
-//     frames of the first frame out of jumpsquat, landing within
-//     TRIAL_WD_TO_GROUND frames of it. Counted from the end of the jumpsquat,
-//     not its start, so every character gets the same window whatever their
-//     jumpsquat: 3 frames (Fox) to 8 (Bowser).
+//   - a wavedash is a jumpsquat, then its airdodge in the TRIAL_WD_ATTEMPT
+//     frames from the first frame out of jumpsquat, landing within
+//     TRIAL_WD_TO_GROUND frames of it. The window is Slippi's 15 frames
+//     (a jumpsquat in the 15 up to the landing), measured from when the
+//     fastest character can act, for every character: Fox's 3-frame
+//     jumpsquat leaves 12, and Bowser's 8 gets the same 12.
 //   - an airdodge on the first frame out of jumpsquat (frame 1) lands on the
 //     frame it comes: the jumpsquat goes straight into the landing, and no
 //     airdodge or jump frame is ever seen. One on a later frame can land the
@@ -23,7 +24,12 @@
 #define TRIAL_LANDING_WAVEDASH 1
 #define TRIAL_LANDING_WAVELAND 2
 
-#define TRIAL_WD_AIRDODGE_BY 5
+// slippi-js's wavedash look-back (actions.ts:342; Melee Lab's
+// slippi_stats.WAVEDASH_LOOKBACK), and the fewest jumpsquat frames any
+// character has (Fox, Sheik, the Ice Climbers, Pikachu, Samus: 3)
+#define TRIAL_WD_LOOKBACK 15
+#define TRIAL_FASTEST_JUMPSQUAT 3
+#define TRIAL_WD_ATTEMPT (TRIAL_WD_LOOKBACK - TRIAL_FASTEST_JUMPSQUAT)
 #define TRIAL_WD_TO_GROUND 10
 #define TRIAL_WL_TO_GROUND 12
 
@@ -60,7 +66,7 @@ static int Trials_Landing(const u16 *h, const u16 *frames, int *before)
         air = frames[k] + 1;
         k++;
     }
-    if (h[k] == ASID_KNEEBEND && air <= TRIAL_WD_AIRDODGE_BY
+    if (h[k] == ASID_KNEEBEND && air < TRIAL_WD_ATTEMPT
             && (!dodged || frames[1] + 1 <= TRIAL_WD_TO_GROUND)) {
         *before = h[k + 1];
         return TRIAL_LANDING_WAVEDASH;
