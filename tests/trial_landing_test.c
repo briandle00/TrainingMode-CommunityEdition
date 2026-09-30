@@ -36,10 +36,10 @@ static int failures = 0;
     if (!(cond)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } \
 } while (0)
 
-typedef struct Run { int state, n; } Run;
+typedef struct Run { int state, n; float y; } Run;
 
-// the runs played a frame at a time; what the first special landing was, and
-// the state before its jumpsquat
+// the runs played a frame at a time, each at its height y (0 unless given);
+// what the first special landing was, and the state before its jumpsquat
 static int judge(const Run *runs, int count, int *before)
 {
     u16 h[TRIAL_HIST], f[TRIAL_HIST];
@@ -47,11 +47,14 @@ static int judge(const Run *runs, int count, int *before)
         h[i] = 0xFFFF;
         f[i] = 0;
     }
+    float knee_y = 0;
     *before = -1;
     for (int r = 0; r < count; r++) {
         for (int k = 0; k < runs[r].n; k++) {
+            if (runs[r].state == ASID_KNEEBEND)
+                knee_y = runs[r].y;
             if (Trials_HistoryPush(h, f, runs[r].state, 0) && runs[r].state == ASID_LANDINGFALLSPECIAL)
-                return Trials_Landing(h, f, before);
+                return Trials_Landing(h, f, runs[r].y, knee_y, before);
         }
     }
     return -1;
@@ -74,7 +77,6 @@ int main(void)
     // straight into the landing - Fox's 3 frames, and Bowser's 8
     JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_LANDINGFALLSPECIAL, 10});
     JUDGE(WD, ASID_GUARD, {ASID_GUARD, 5}, {ASID_KNEEBEND, 8}, {ASID_LANDINGFALLSPECIAL, 10});
-    // frame 1 with the airdodge seen (it came on the first frame and floated one)
     JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_ESCAPEAIR, 1},
           {ASID_LANDINGFALLSPECIAL, 10});
     // frame 2: a jump frame, then the airdodge - seen, or landed on the frame it came
@@ -82,42 +84,47 @@ int main(void)
           {ASID_LANDINGFALLSPECIAL, 10});
     JUDGE(WD, ASID_GUARD, {ASID_GUARD, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPB, 1},
           {ASID_LANDINGFALLSPECIAL, 10});
-    // Bowser: the window counts from the end of his 8-frame jumpsquat, so frame
-    // 2 is in it (it counted from the start: frame 1 alone, and never seen)
     JUDGE(WD, ASID_GUARD, {ASID_GUARD, 5}, {ASID_KNEEBEND, 8}, {ASID_JUMPF, 1}, {ASID_ESCAPEAIR, 1},
           {ASID_LANDINGFALLSPECIAL, 10});
-    // the window is Slippi's 15 frames less Fox's 3-frame jumpsquat: 12 from
-    // the first frame out of jumpsquat, frame 12 the last in it, whatever the
-    // jumpsquat - Bowser's too
-    _Static_assert(TRIAL_WD_ATTEMPT == 12, "15 - 3");
-    const int last = TRIAL_WD_ATTEMPT - 1;           // jump frames before frame 12
-    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 8}, {ASID_JUMPF, last}, {ASID_ESCAPEAIR, 3},
+    // Slippi's 15 frames up to the landing, the landing's own first frame one
+    // of them: the jumpsquat's last frame 14 back is in, 15 back is out
+    _Static_assert(TRIAL_WD_LOOKBACK == 15, "slippi-js's look-back");
+    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 10}, {ASID_ESCAPEAIR, 3},
           {ASID_LANDINGFALLSPECIAL, 10});
-    JUDGE(WL, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 8}, {ASID_JUMPF, last + 1}, {ASID_ESCAPEAIR, 3},
+    JUDGE(WL, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 11}, {ASID_ESCAPEAIR, 3},
           {ASID_LANDINGFALLSPECIAL, 10});
-    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, last}, {ASID_ESCAPEAIR, 3},
+    // a jump that came down straight into the special landing (the airdodge on
+    // that frame) is a wavedash too, while the jumpsquat is in the 15
+    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 13},
           {ASID_LANDINGFALLSPECIAL, 10});
-    JUDGE(WL, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, last + 1}, {ASID_ESCAPEAIR, 3},
+    JUDGE(WL, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 14},
           {ASID_LANDINGFALLSPECIAL, 10});
-    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, last},
+    // five airborne frames and another height: a jump onto a platform, a
+    // waveland; the same frames onto the floor it left are a wavedash
+    JUDGE(WL, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 6, 20.0f}, {ASID_ESCAPEAIR, 1, 27.2f},
+          {ASID_LANDINGFALLSPECIAL, 10, 27.2f});
+    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 6, 20.0f},
+          {ASID_ESCAPEAIR, 1, 2.0f}, {ASID_LANDINGFALLSPECIAL, 10});
+    // four airborne frames is not enough, whatever the height
+    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 4, 20.0f},
+          {ASID_ESCAPEAIR, 1, 27.2f}, {ASID_LANDINGFALLSPECIAL, 10, 27.2f});
+    // an airdodge that floated a long way down is still a wavedash with the
+    // jumpsquat in the 15
+    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 1}, {ASID_ESCAPEAIR, 11},
           {ASID_LANDINGFALLSPECIAL, 10});
-    // past the window, a jump that came down with no airdodge seen is no wavedash
-    JUDGE(NO, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, last + 1},
-          {ASID_LANDINGFALLSPECIAL, 10});
-    // the airdodge that took too long to come down: 10 frames is a wavedash,
-    // 11 a waveland, 13 neither
-    JUDGE(WD, ASID_WAIT, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 1}, {ASID_ESCAPEAIR, 10},
-          {ASID_LANDINGFALLSPECIAL, 10});
-    JUDGE(WL, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 1}, {ASID_ESCAPEAIR, 11},
-          {ASID_LANDINGFALLSPECIAL, 10});
-    JUDGE(NO, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 1}, {ASID_ESCAPEAIR, 13},
-          {ASID_LANDINGFALLSPECIAL, 10});
-    // a waveland: an airdodge out of a fall, or out of a double jump
+    // nothing but the airdodge in the 15: a late airdodge into the ground,
+    // neither; one frame of the fall still in them makes it a waveland
+    JUDGE(NO, 0, {ASID_FALL, 10}, {ASID_ESCAPEAIR, 14}, {ASID_LANDINGFALLSPECIAL, 10});
+    JUDGE(WL, 0, {ASID_FALL, 10}, {ASID_ESCAPEAIR, 13}, {ASID_LANDINGFALLSPECIAL, 10});
+    // a waveland: an airdodge out of a fall, or out of a double jump onto a
+    // platform; and a fall straight into the special landing (its airdodge on
+    // that frame)
     JUDGE(WL, 0, {ASID_FALL, 10}, {ASID_ESCAPEAIR, 4}, {ASID_LANDINGFALLSPECIAL, 10});
-    JUDGE(WL, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 2}, {ASID_JUMPAERIALF, 3},
-          {ASID_ESCAPEAIR, 3}, {ASID_LANDINGFALLSPECIAL, 10});
-    // a special landing out of a fall with no airdodge seen is neither
-    JUDGE(NO, 0, {ASID_FALL, 10}, {ASID_LANDINGFALLSPECIAL, 10});
+    JUDGE(WL, 0, {ASID_WAIT, 5}, {ASID_KNEEBEND, 3}, {ASID_JUMPF, 2, 10.0f},
+          {ASID_JUMPAERIALF, 3, 30.0f}, {ASID_ESCAPEAIR, 3, 35.0f}, {ASID_LANDINGFALLSPECIAL, 10, 35.0f});
+    JUDGE(WL, 0, {ASID_FALL, 10}, {ASID_LANDINGFALLSPECIAL, 10});
+    // a special landing out of anything else (an up-B's helpless fall) is neither
+    JUDGE(NO, 0, {0x23, 10}, {ASID_LANDINGFALLSPECIAL, 10});
 
     if (failures) {
         printf("%d failed\n", failures);

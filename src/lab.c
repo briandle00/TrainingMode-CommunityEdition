@@ -5918,13 +5918,18 @@ static int stc_trial_killed = false;    // the demo's kill: the checklist ends t
 #define TRIAL_STEP_OOS 0x01      // out of shield
 #define TRIAL_STEP_JC 0x02       // a hit's move out of jumpsquat
 #define TRIAL_STEP_BACK 0x04     // a dash back the other way
-// Melee Lab's stats count the same things with the same numbers
-// (execution.py): a wavedash and a waveland as trial_landing.inc says; a dash
-// the other way within 30 frames, a dash back; a press within 7 frames before
-// an aerial lands, an L-cancel (Slippi's flag, and lcancel.c's).
+// Melee Lab's stats count the same things with the same numbers, Slippi's
+// wherever Slippi has one (slippi_stats.py): a wavedash and a waveland as
+// trial_landing.inc says; a new action when the state changes or its frame
+// counter goes back down; a dash back is Slippi's dash dance, a dash, a turn
+// for one frame and a dash (until 2026-09-30 any dash the other way within
+// 30 frames); a double jump includes Kirby's and Jigglypuff's air jumps
+// (their own states); a press within 7 frames before an aerial lands, an
+// L-cancel (Slippi's flag, and lcancel.c's).
 #include "trial_landing.inc"
-#define TRIAL_DASH_BACK 30
 #define TRIAL_LCANCEL 7
+#define TRIAL_KIRBY_JUMPS_LAST 350      // JumpAerialF1 .. JumpAerialF5Met, from 341
+#define TRIAL_PUFF_JUMPS_LAST 345       // JumpAerialF1 .. JumpAerialF5, from 341
 typedef struct TrialStep
 {
     u8 check;
@@ -5939,8 +5944,8 @@ static int stc_trial_step_pos = 0;      // Try It: the step to do next (its inde
 static int stc_trial_demo_pos = 0;      // the demo: the step it has got to
 static u16 stc_trial_hist[TRIAL_HIST];  // the human's last states, newest first
 static u16 stc_trial_hist_frames[TRIAL_HIST]; // frames after the first spent in each
-static int stc_trial_dash_dir = 0;      // the last dash's way (-1, 1; 0 none) and when
-static int stc_trial_dash_frame = 0;
+static float stc_trial_anim_frame = 0;  // the human's animation frame last frame
+static float stc_trial_knee_y = 0;      // the height on the last jumpsquat frame
 static int stc_trial_fastfall = false;  // fastfalling on the last frame
 
 #define TRIAL_HUD_ROWS 6         // moves shown at once (the panel's height)
@@ -6337,7 +6342,7 @@ void Trials_OnRestore(void)
         stc_trial_hist[i] = 0xFFFF;
         stc_trial_hist_frames[i] = 0;
     }
-    stc_trial_dash_dir = 0;
+    stc_trial_anim_frame = 0;
     stc_trial_fastfall = false;
     Trials_HUDBuild();
 }
@@ -6358,8 +6363,8 @@ typedef struct TrialEvents
 } TrialEvents;
 
 // the human's state history (stc_trial_hist, newest first): 1 when the state
-// has just changed, or begun again (again: a dash back out of a dash is the
-// same action state, facing the other way)
+// has just changed, or begun again (again: its frame counter went back down,
+// Slippi's new action)
 static int Trials_History(int state, int again)
 {
     return Trials_HistoryPush(stc_trial_hist, stc_trial_hist_frames, state, again);
@@ -6378,7 +6383,8 @@ static void Trials_Transition(FighterData *hmn_data, TrialEvents *e)
         e->jump_flags = Trials_Shield(h[1]) ? TRIAL_STEP_OOS : 0;
     }
     int before = -1;
-    int landing = Trials_Landing(h, stc_trial_hist_frames, &before);
+    int landing = Trials_Landing(h, stc_trial_hist_frames, hmn_data->phys.pos.Y,
+                                 stc_trial_knee_y, &before);
     if (landing == TRIAL_LANDING_WAVEDASH) {
         e->wavedash = true;
         e->wavedash_flags = Trials_Shield(before) ? TRIAL_STEP_OOS : 0;
@@ -6386,17 +6392,15 @@ static void Trials_Transition(FighterData *hmn_data, TrialEvents *e)
         e->waveland = true;
     }
     if (s == ASID_DASH) {
-        int dir = hmn_data->facing_direction < 0 ? -1 : 1;
         e->dash = true;
-        if (stc_trial_dash_dir && dir != stc_trial_dash_dir
-                && stc_trial_frames - stc_trial_dash_frame <= TRIAL_DASH_BACK)
+        if (h[1] == ASID_TURN && stc_trial_hist_frames[1] == 0 && h[2] == ASID_DASH)
             e->dash_flags = TRIAL_STEP_BACK;
-        stc_trial_dash_dir = dir;
-        stc_trial_dash_frame = stc_trial_frames;
     }
     if (s == ASID_RUN)
         e->run = true;
-    if (s == ASID_JUMPAERIALF || s == ASID_JUMPAERIALB)
+    if (s == ASID_JUMPAERIALF || s == ASID_JUMPAERIALB
+            || (hmn_data->kind == FTKIND_KIRBY && 341 <= s && s <= TRIAL_KIRBY_JUMPS_LAST)
+            || (hmn_data->kind == FTKIND_JIGGLYPUFF && 341 <= s && s <= TRIAL_PUFF_JUMPS_LAST))
         e->doublejump = true;
     if (s == ASID_PASS) {
         if (Trials_Shield(h[1]))
@@ -6551,9 +6555,12 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
 
     // the human's states, for Melee Lab's steps
     int state = hmn_data->state_id;
-    int redash = state == ASID_DASH && stc_trial_hist[0] == ASID_DASH && stc_trial_dash_dir
-        && (hmn_data->facing_direction < 0 ? -1 : 1) != stc_trial_dash_dir;
-    int changed = Trials_History(state, redash);
+    float anim = hmn_data->state.frame;
+    int again = state == stc_trial_hist[0] && anim < stc_trial_anim_frame;
+    stc_trial_anim_frame = anim;
+    if (state == ASID_KNEEBEND)
+        stc_trial_knee_y = hmn_data->phys.pos.Y;
+    int changed = Trials_History(state, again);
 
     // the same test as the CPU counter options: a new attack instance put the
     // CPU in hitlag, or the CPU has just been grabbed
