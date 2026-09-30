@@ -66,7 +66,7 @@ next, or what Phillip did instead).
   |---|---|
   | shield | you are in a shield state (GuardOn..GuardReflect) |
   | jump | jumpsquat starts; out of shield: from a shield state |
-  | wavedash | jumpsquat, an airdodge starting within 8 frames of its first frame, landing (LandingFallSpecial) within 10 frames of the airdodge; out of shield: a shield state before the jumpsquat |
+  | wavedash | jumpsquat, then an airdodge starting within 5 frames of the first frame out of it (every character's jumpsquat, Bowser's 8 frames too), landing (LandingFallSpecial) within 10 frames of the airdodge; or the jumpsquat, or its jump, going straight into that landing within those 5 frames - the airdodge on the frame it landed, which is how every frame-1 wavedash looks; out of shield: a shield state before the jumpsquat (`src/trial_landing.inc`, host-tested in `tests/trial_landing_test.c`) |
   | waveland | an airdodge that lands within 12 frames, not a wavedash |
   | dash | a dash starts; back: the other way from the last one, within 30 frames (a dash back out of a dash is Dash again, facing the other way) |
   | run, double jump | the state starts |

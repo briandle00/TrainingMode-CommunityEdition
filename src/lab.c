@@ -5919,17 +5919,12 @@ static int stc_trial_killed = false;    // the demo's kill: the checklist ends t
 #define TRIAL_STEP_JC 0x02       // a hit's move out of jumpsquat
 #define TRIAL_STEP_BACK 0x04     // a dash back the other way
 // Melee Lab's stats count the same things with the same numbers
-// (execution.py): an airdodge within 8 frames of the jumpsquat's first
-// frame that lands within 10 is a wavedash; one that lands within 12 and
-// isn't, a waveland; a dash the other way within 30 frames, a dash back; a
-// press within 7 frames before an aerial lands, an L-cancel (Slippi's flag,
-// and lcancel.c's).
-#define TRIAL_WD_FROM_JUMP 8
-#define TRIAL_WD_TO_GROUND 10
-#define TRIAL_WL_TO_GROUND 12
+// (execution.py): a wavedash and a waveland as trial_landing.inc says; a dash
+// the other way within 30 frames, a dash back; a press within 7 frames before
+// an aerial lands, an L-cancel (Slippi's flag, and lcancel.c's).
+#include "trial_landing.inc"
 #define TRIAL_DASH_BACK 30
 #define TRIAL_LCANCEL 7
-#define TRIAL_HIST 8
 typedef struct TrialStep
 {
     u8 check;
@@ -6367,30 +6362,12 @@ typedef struct TrialEvents
 // same action state, facing the other way)
 static int Trials_History(int state, int again)
 {
-    if (state == stc_trial_hist[0] && !again) {
-        if (stc_trial_hist_frames[0] < 0xFFFF)
-            stc_trial_hist_frames[0]++;
-        return false;
-    }
-    for (int i = TRIAL_HIST - 1; i > 0; i--) {
-        stc_trial_hist[i] = stc_trial_hist[i - 1];
-        stc_trial_hist_frames[i] = stc_trial_hist_frames[i - 1];
-    }
-    stc_trial_hist[0] = state;
-    stc_trial_hist_frames[0] = 0;
-    return true;
-}
-
-// frames a history entry lasted
-static int Trials_Lasted(int k)
-{
-    return stc_trial_hist_frames[k] + 1;
+    return Trials_HistoryPush(stc_trial_hist, stc_trial_hist_frames, state, again);
 }
 
 // What the state that just started finishes. The same rules as Melee Lab's
-// stats (execution.py): a wavedash is jumpsquat, an airdodge starting within
-// 8 frames of the jumpsquat's first frame, landing (LandingFallSpecial) within
-// 10 frames of the airdodge; a waveland, any other airdodge landing within 12.
+// stats (execution.py): a special landing is a wavedash or a waveland as
+// trial_landing.inc says.
 static void Trials_Transition(FighterData *hmn_data, TrialEvents *e)
 {
     const u16 *h = stc_trial_hist;
@@ -6400,19 +6377,13 @@ static void Trials_Transition(FighterData *hmn_data, TrialEvents *e)
         e->jump = true;
         e->jump_flags = Trials_Shield(h[1]) ? TRIAL_STEP_OOS : 0;
     }
-    if (s == ASID_LANDINGFALLSPECIAL && h[1] == ASID_ESCAPEAIR) {
-        int k = 2, from_jump = 0;
-        if (h[k] == ASID_JUMPF || h[k] == ASID_JUMPB) {
-            from_jump += Trials_Lasted(k);
-            k++;
-        }
-        if (h[k] == ASID_KNEEBEND && from_jump + Trials_Lasted(k) <= TRIAL_WD_FROM_JUMP
-                && Trials_Lasted(1) <= TRIAL_WD_TO_GROUND) {
-            e->wavedash = true;
-            e->wavedash_flags = Trials_Shield(h[k + 1]) ? TRIAL_STEP_OOS : 0;
-        } else if (Trials_Lasted(1) <= TRIAL_WL_TO_GROUND) {
-            e->waveland = true;
-        }
+    int before = -1;
+    int landing = Trials_Landing(h, stc_trial_hist_frames, &before);
+    if (landing == TRIAL_LANDING_WAVEDASH) {
+        e->wavedash = true;
+        e->wavedash_flags = Trials_Shield(before) ? TRIAL_STEP_OOS : 0;
+    } else if (landing == TRIAL_LANDING_WAVELAND) {
+        e->waveland = true;
     }
     if (s == ASID_DASH) {
         int dir = hmn_data->facing_direction < 0 ? -1 : 1;

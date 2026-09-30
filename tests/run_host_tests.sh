@@ -11,3 +11,5 @@ if command -v cygpath >/dev/null && [[ "$(command -v gcc)" == *" "* ]]; then
 fi
 gcc -std=gnu11 -Wall -Wextra -Werror -o build/practice_menu_test tests/practice_menu_test.c
 ./build/practice_menu_test
+gcc -std=gnu11 -Wall -Wextra -Werror -o build/trial_landing_test tests/trial_landing_test.c
+./build/trial_landing_test
