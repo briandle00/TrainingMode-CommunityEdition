@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 // the edition's name - rename it here and it changes everywhere it shows
-#define TM_EDITION "zekku.gg"
+#define TM_EDITION "zekku"
 // what the title screen and every match's corner show: the name alone
 #define TM_VERSSHORT TM_EDITION
 #define TM_VERSLONG "TM Community Edition v1.4 - " TM_EDITION " Edition"
