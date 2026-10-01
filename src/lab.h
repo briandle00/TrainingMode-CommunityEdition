@@ -3872,13 +3872,13 @@ static EventOption LabOptions_Trials[OPTTRIAL_COUNT] = {
     {
         .kind = OPTKIND_FUNC,
         .name = "Next Trial",
-        .desc = {"The next zekku.gg trial on the memory card."},
+        .desc = {"The next zekku trial on the memory card."},
         .OnSelect = Trials_Next,
     },
     {
         .kind = OPTKIND_FUNC,
         .name = "Previous Trial",
-        .desc = {"The previous zekku.gg trial on the memory card."},
+        .desc = {"The previous zekku trial on the memory card."},
         .OnSelect = Trials_Prev,
     },
     {
