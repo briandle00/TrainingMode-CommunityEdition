@@ -6,9 +6,15 @@ below; `melee-lab` is `personal` plus the Melee Lab edition section and the
 
 ## Melee Lab edition
 
-The build that works with Melee Lab (the replay analysis app). Its name is one
-define, `TM_EDITION` in `src/events.h`, used by both version strings: the
-title screen reads "TM-CE v1.4 20DK Melee Lab".
+The build that works with Melee Lab (the replay analysis app, now named
+zekku). The edition's name is one define, `TM_EDITION` in `src/events.h`
+("zekku"), used by both version strings: the title screen and the corner of
+every match read "TM-CE v1.4 20DK zekku", the long one "TM Community Edition
+v1.4 20DK - zekku Edition". The Lab's Trials name the app the same way: "No
+zekku trials on the card", "Trials need a recording - import one from zekku",
+and Next/Previous Trial's descriptions ("The next zekku trial on the memory
+card."). The card file and the recordings keep their names (MLPRACTICE, a
+recording's "ML " prefix).
 
 ### Trials
 

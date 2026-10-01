@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 // the edition's name - rename it here and it changes everywhere it shows
-#define TM_EDITION "Melee Lab"
+#define TM_EDITION "zekku"
 #define TM_VERSSHORT "TM-CE v1.4 20DK " TM_EDITION
 #define TM_VERSLONG "TM Community Edition v1.4 20DK - " TM_EDITION " Edition"
 #define EVENT_DATASIZE 512

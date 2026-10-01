@@ -6406,7 +6406,7 @@ static void Trials_Go(int delta)
         Trials_Scan();
     if (stc_trials_n <= 0 || stc_trials_cur < 0) {
         event_vars->Message_Display(OSD_Miscellaneous, 0, MSGCOLOR_RED,
-                                    "No Melee Lab trials on the card");
+                                    "No zekku trials on the card");
         return;
     }
     int next = stc_trials_cur + delta;
@@ -6747,7 +6747,7 @@ void Trials_ChangeMode(GOBJ *menu_gobj, int value)
 {
     if (rec_state->is_exist != 1) {
         event_vars->Message_Display(OSD_Miscellaneous, 0, MSGCOLOR_RED,
-                                    "Trials need a recording -\nimport one from Melee Lab");
+                                    "Trials need a recording -\nimport one from zekku");
         LabOptions_Trials[OPTTRIAL_MODE].val = TRIAL_OFF;
         stc_trial_mode = TRIAL_OFF;
         return;
