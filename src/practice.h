@@ -247,6 +247,7 @@ enum PracticeRecordKind
     PRACTICE_REC_FASTFALL,      // 13 the Lab's Fastfall Timing overlay
     PRACTICE_REC_ACTOOHITSTUN,  // 14 the Lab's Act OoHitstun overlay
     PRACTICE_REC_TRIAL,         // 15 a Trial attempt (Try It)
+    PRACTICE_REC_CHASE,         // 16 the Lab's chase after a throw (Practice_Count)
 };
 
 #define PRACTICE_REC_REQUESTED 0x01   // flags: the sitting was booted by a request
@@ -291,6 +292,7 @@ void Practice_Update(void);
 void Practice_Tick(void);
 void Practice_Row(const char *name);
 void Practice_Attempt(int passed, int progress, int goal);
+void Practice_Count(const char *row, int kind, int passed);
 void Practice_Save(void);
 void Practice_Detail(int v0, int v1, int v2);
 int Practice_OptionsDue(void);

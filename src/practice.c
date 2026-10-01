@@ -947,6 +947,16 @@ void Practice_Attempt(int passed, int progress, int goal)
     Practice_AttemptRow(stc_practice_row, stc_rec_kind, passed, progress, goal);
 }
 
+// An attempt on a row of its own, beside the event's (the Lab's chase after
+// a throw): its run record is `kind` (PRACTICE_REC_*), with Practice_Detail's
+// numbers when they were given.
+void Practice_Count(const char *row, int kind, int passed)
+{
+    if (!stc_practice_on || row == NULL)
+        return;
+    Practice_AttemptRow(Practice_RowIndex(row), kind, passed, 0, 0);
+}
+
 // a timing pass is at most this many frames late
 int Practice_LateFrames(void)
 {

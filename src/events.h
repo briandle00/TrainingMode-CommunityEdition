@@ -299,6 +299,9 @@ typedef struct EventVars
     // ...and the punish a Trial is about, from the request (version 4): its
     // line and its steps (PracticePunishStep); -1 when there's none for this Trial
     int (*Practice_Punish)(const char *trial, const char **text, const void **steps);
+    // ...and an attempt on a row of its own beside the event's: the row's
+    // name, the run record's kind (PRACTICE_REC_*), passed or not
+    void (*Practice_Count)(const char *row, int kind, int passed);
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)

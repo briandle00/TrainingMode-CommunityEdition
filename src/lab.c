@@ -2596,6 +2596,79 @@ static int Lab_SDITowardGround(LabData *eventData, FighterData *cpu_data)
 
 static void Lab_ComboProfileOnHit(FighterData *cpu_data);
 
+// Melee Lab edition, opponent prep -----------------------------------------
+//
+// The Air Chances' pick for the current hit (GetCounterInfo), made once a hit:
+// CPUOnHit clears it. Wait (no action) leaves the CPU holding still in the
+// air until it lands, instead of the recovery logic a CPU in the air with
+// nothing to do gets otherwise (it jumped out of every low-percent throw).
+static int stc_chance_picked = false;
+static int stc_chance_action = CPUACT_NONE;
+static int stc_chance_wait = false;
+
+// weights -> the index picked in proportion, or -1 when they are all 0
+static int Lab_PickWeighted(EventOption *opts, int n)
+{
+    int total = 0;
+    for (int i = 0; i < n; i++)
+        total += opts[i].val > 0 ? opts[i].val : 0;
+    if (total <= 0)
+        return -1;
+    int roll = HSD_Randi(total);
+    for (int i = 0; i < n; i++) {
+        int w = opts[i].val > 0 ? opts[i].val : 0;
+        if (roll < w)
+            return i;
+        roll -= w;
+    }
+    return n - 1;
+}
+
+static int Lab_AirChanceAction(void)
+{
+    if (!stc_chance_picked) {
+        stc_chance_picked = true;
+        int i = Lab_PickWeighted(LabOptions_AirChances, AIRCHANCE_COUNT);
+        stc_chance_action = i < 0 ? CPUACT_NONE : AirChanceActions[i];
+        stc_chance_wait = i == AIRCHANCE_WAIT;
+    }
+    return stc_chance_action;
+}
+
+// The chase count: from a throw's release, did you hit (or grab) the CPU
+// again before it could act? A hit is its percent going up (the Lab's hit
+// number goes back to 0 when the CPU lands, so it can't say). A pass is a hit
+// or a grab while it is still out of action, or within LAB_CHASE_GRACE frames
+// of its first free one; a miss is LAB_CHASE_GRACE free frames with no hit.
+// A regrab and throw before it resolves is a pass; a restore or a death
+// closes it uncounted. Each is an attempt on the row "Training Lab: Chase"
+// (practice.c, Practice_Count), its run record v0 = frames from the release,
+// v1 = the throw (its state), v2 = the CPU's state when it resolved.
+#define LAB_CHASE_ROW "Training Lab: Chase"
+#define LAB_REC_CHASE 16             // PRACTICE_REC_CHASE (practice.h)
+#define LAB_CHASE_GRACE 3
+static int stc_chase_open = false;
+static int stc_chase_frames = 0;
+static int stc_chase_free = 0;
+static float stc_chase_percent = 0;   // the CPU's percent the follow-up has to raise
+static int stc_chase_throw = 0;
+
+static void Lab_ChaseClose(int counted, int caught, int cpu_state)
+{
+    if (!stc_chase_open)
+        return;
+    stc_chase_open = false;
+    if (!counted || event_vars->Practice_Count == NULL)
+        return;
+    event_vars->Practice_Detail(stc_chase_frames, stc_chase_throw, cpu_state);
+    event_vars->Practice_Count(LAB_CHASE_ROW, LAB_REC_CHASE, caught);
+}
+
+static int Lab_HmnThrowing(FighterData *hmn_data)
+{
+    return ASID_THROWF <= hmn_data->state_id && hmn_data->state_id <= ASID_THROWLW;
+}
+
 void CPUOnHit(void) {
     LabData *eventData = event_vars->event_gobj->userdata;
     GOBJ *hmn = Fighter_GetGObj(0);
@@ -2604,6 +2677,10 @@ void CPUOnHit(void) {
     FighterData *cpu_data = cpu->userdata;
 
     DIDraw_Reset(cpu_data->ply);
+
+    // a new hit: the Air Chances pick again
+    stc_chance_picked = false;
+    stc_chance_wait = false;
 
     eventData->cpu_isactionable = 0;
     eventData->cpu_countertimer = 0;
@@ -2847,6 +2924,33 @@ void CPUOnHit(void) {
             break;
         }
 
+        case (CPUTDI_CHANCES):
+        {
+            // the stick toward or away from the opponent (dir is the way
+            // to them), up, down or none: as Melee Lab reads a player's DI
+            switch (Lab_PickWeighted(LabOptions_DIChances, DICHANCE_COUNT)) {
+                case DICHANCE_TOWARD:
+                    eventData->cpu_tdi_lstick_x = 127 * (dir < 0 ? -1 : 1);
+                    eventData->cpu_tdi_lstick_y = 0;
+                    break;
+                case DICHANCE_AWAY:
+                    eventData->cpu_tdi_lstick_x = 127 * (dir < 0 ? 1 : -1);
+                    eventData->cpu_tdi_lstick_y = 0;
+                    break;
+                case DICHANCE_UP:
+                    eventData->cpu_tdi_lstick_x = 0;
+                    eventData->cpu_tdi_lstick_y = 127;
+                    break;
+                case DICHANCE_DOWN:
+                    eventData->cpu_tdi_lstick_x = 0;
+                    eventData->cpu_tdi_lstick_y = -127;
+                    break;
+                default:
+                    goto TDI_NONE;
+            }
+            break;
+        }
+
         case (CPUTDI_NONE):
         TDI_NONE:
         {
@@ -3028,9 +3132,33 @@ void CPUThink(GOBJ *event, GOBJ *hmn, GOBJ *cpu)
 
     // if first throw frame, run hit logic
     int is_thrown = IsThrown(cpu);
-    if (is_thrown && !eventData->cpu_isthrown)
+    if (is_thrown && !eventData->cpu_isthrown) {
+        // a regrab and throw before the last one resolved: caught
+        Lab_ChaseClose(true, true, cpu_state);
         CPUOnHit();
+        stc_chase_open = true;
+        stc_chase_frames = 0;
+        stc_chase_free = 0;
+        stc_chase_percent = cpu_data->dmg.percent;
+        stc_chase_throw = hmn_data->state_id;
+    }
     eventData->cpu_isthrown = is_thrown;
+    if (stc_chase_open && !is_thrown) {
+        stc_chase_frames++;
+        if (cpu_data->flags.dead) {
+            Lab_ChaseClose(false, false, cpu_state);
+        } else if (cpu_data->dmg.percent > stc_chase_percent || CPU_IsGrabbed(cpu, hmn)) {
+            // the throw's own damage, and its hits (Fox's and Falco's
+            // lasers), land while you are still throwing: not a follow-up
+            if (Lab_HmnThrowing(hmn_data) && !CPU_IsGrabbed(cpu, hmn))
+                stc_chase_percent = cpu_data->dmg.percent;
+            else
+                Lab_ChaseClose(true, true, cpu_state);
+        } else if (CPUAction_CheckASID(cpu, ASID_ACTIONABLE)) {
+            if (++stc_chase_free >= LAB_CHASE_GRACE)
+                Lab_ChaseClose(true, false, cpu_state);
+        }
+    }
 
     // ALWAYS CHECK FOR X AND OVERRIDE STATE
 
@@ -3107,6 +3235,21 @@ void CPUThink(GOBJ *event, GOBJ *hmn, GOBJ *cpu)
     case (CPUSTATE_START):
     CPULOGIC_START:
     {
+        // the Air Chances' Wait: hold still until landing, over the stage
+        if (stc_chance_wait && cpu_data->phys.air_state == 1)
+        {
+            if (ledge_positions[0].X == 0.0f)
+                GetLedgePositions(ledge_positions);
+            float x = cpu_data->phys.pos.X;
+            if (ledge_positions[0].X <= x && x <= ledge_positions[1].X)
+            {
+                Fighter_ZeroCPUInputs(cpu_data);
+                break;
+            }
+        }
+        if (cpu_data->phys.air_state == 0)
+            stc_chance_wait = false;
+
         // if in the air somehow, enter recovery
         if (cpu_data->phys.air_state == 1)
         {
@@ -5839,6 +5982,9 @@ void Record_Restart(Savestate_v1 *savestate, int flags) {
     action_log_cur = countof(action_log); // disable action log
 
     CPUResetVars();
+    Lab_ChaseClose(false, false, 0);
+    stc_chance_picked = false;
+    stc_chance_wait = false;
 
     hitbox_trail_i = 0;
     memset(hitbox_trails, 0, sizeof(hitbox_trails));
@@ -8173,6 +8319,9 @@ static void Lab_UpdateOptionAvailability(void)
     int slideoff_on = (tdi == CPUTDI_SLIDEOFF);
 
     LabOptions_CPU[OPTCPU_SLIDEOFFELSE].disable = !slideoff_on;
+    LabOptions_CPU[OPTCPU_DICHANCES].disable = (tdi != CPUTDI_CHANCES);
+    LabOptions_CPU[OPTCPU_AIRCHANCES].disable =
+        (CPUCounterActionsAir[LabOptions_CPU[OPTCPU_CTRAIR].val] != CPUACT_CHANCES);
     LabOptions_CPU[OPTCPU_SDIGROUNDELSE].disable = (sdi != SDIDIR_TOWARDGROUND);
 
     int reset_on = LabOptions_Combo[OPTCOMBO_RESET].val;
@@ -8930,6 +9079,9 @@ CounterInfo GetCounterInfo(void) {
         assert("invalid counter logic");
     }
     
+    if (info.action_id == CPUACT_CHANCES)
+        info.action_id = Lab_AirChanceAction();
+
     if (eventData->cpu_countertimer < info.counter_delay)
         info.disable = 1;
 

@@ -458,6 +458,7 @@ start calls). What an attempt and a pass are, event by event:
 | Reversal Training | shieldstun ending (a hit on your shield) | your first action out of shield comes at most N frames after the first frame you could act (N: request byte 0x33) | goal is N |
 | Combo Training | a combo: from a hit on the CPU until it can act again (out of hitstun, hitlag, knockdown, tech, grab and throw), or is put back to a saved position | the combo killed | hits in the combo |
 | Training Lab, timing overlays | each "Act OoLag" (Act OoWait / Act OoAutocancel), "Fastfall Timing" or "Act OoHitstun" message about your fighter | the frame N it shows, less 1, is at most the late frames (byte 0x33) | goal is the late frames |
+| Training Lab, the chase after a throw | a throw's release, resolved (row `Training Lab: Chase`, its own beside the Lab's) | the CPU hit (its percent up) or grabbed again before it could act, or within 3 frames of its first free one | |
 
 - The timing overlays count off the message they put on screen, so only while
   the overlay is on, and only what it reports: the fastfall overlay shows the
@@ -590,6 +591,50 @@ for Amsah's ASDI, in toward the wall for Ledgetech) changes nothing - the
 launch is the same to the unit with the stick held or neutral - so the tech
 never happens. Whether that is these asm events or the scripted input is for
 a check with a real controller.
+
+### Opponent prep: weighted choices and the chase count
+
+Melee Lab's opponent prep (branch `practice-loop-prep`) plays a scouted
+player's habits back after a throw: their techs and getups (the Lab's own Tech
+Options chances), and now what they do before they land and how they DI.
+
+- **Counter Action (Air): Chances.** A value of its own at the end of the list,
+  with an **Air Chances** menu in CPU Options: Air Wait, Air Jump Neutral, Air
+  Jump Away, Air Jump Toward, Air Airdodge, Air Nair, Fair, Bair, Uair, Dair,
+  Air Up B, Air Side B Toward, Air Side B Away, Air Down B and Air Neutral B
+  Chance. Each is a weight (0-100, not a percent of the others, so nothing
+  rebalances): once a hit, `GetCounterInfo` picks one in proportion to all of
+  them (`Lab_AirChanceAction`; all 0 is None). **Wait** is no action: the CPU
+  holds still in the air until it lands, over the stage, and its tech chances
+  take over if it lands in tumble. Before this a CPU in the air with nothing
+  to do went to the recovery logic: out of a low-percent throw Fox jumped every
+  time, whatever the counter action said (the Lab's default is Jump Neutral).
+- **Trajectory DI: Chances.** After Slide Off in the list (Slide Off Else now
+  stops before both), with a **DI Chances** menu: DI Toward, Away, Up, Down
+  and None Chance, weights the same way, picked at each hit in `CPUOnHit`: the
+  stick toward or away from the opponent (the way to them is the throw's or
+  hit's own `dir`), straight up or down, or none.
+- **The chase count.** From a throw's release until it resolves, the Lab
+  watches: the CPU hit (its percent going up, the throw's own damage and Fox's
+  and Falco's lasers while you are still throwing excepted) or grabbed again
+  before it could act, or within 3 frames of its first free one, is a pass;
+  3 free frames with no hit is a miss; a restore or a death closes it
+  uncounted. Each is an attempt on the row `Training Lab: Chase` through the
+  new `Practice_Count(row, kind, passed)` (`event_vars->Practice_Count`, at the
+  end of EventVars) and a run record of kind 16 (`PRACTICE_REC_CHASE`): v0 the
+  frames from the release, v1 your throw's state, v2 the CPU's state when it
+  resolved.
+
+The chance menus are grayed out unless their option is Chances, and set by
+name like any other option (Melee Lab sends only the weights that aren't 0).
+
+Checked live (Melee Lab's tests/test_e2e_prep.py in melee-lab-beta, a
+savestate of a real throw from a public replay, the pipe controller): Marth's
+up-throw on Fox at 21% with Air Wait 100 comes down with no jump, twice; with
+Air Jump Away 100 Fox jumps away, twice; DI Away 100 puts Fox further from
+Marth than DI Toward 100; a forward throw with no follow-up is one miss, and
+Marth's own follow-up played back from the replay (Fox's real DI set as DI
+Toward 100) is one pass, 36 frames after the release.
 
 ### Edgeguard Training: Side
 
