@@ -7,14 +7,15 @@ below; `melee-lab` is `personal` plus the Melee Lab edition section and the
 ## Melee Lab edition
 
 The build that works with Melee Lab (the replay analysis app, now named
-zekku). The edition's name is one define, `TM_EDITION` in `src/events.h`
-("zekku"), used by both version strings: the title screen and the corner of
-every match read "TM-CE v1.4 20DK zekku", the long one "TM Community Edition
-v1.4 20DK - zekku Edition". The Lab's Trials name the app the same way: "No
-zekku trials on the card", "Trials need a recording - import one from zekku",
-and Next/Previous Trial's descriptions ("The next zekku trial on the memory
-card."). The card file and the recordings keep their names (MLPRACTICE, a
-recording's "ML " prefix).
+zekku.gg). The edition's name is one define, `TM_EDITION` in `src/events.h`
+("zekku.gg"). The title screen and the corner of every match show the name
+alone, "zekku.gg" (`TM_VERSSHORT`); the full version, wherever TM-CE shows
+it, keeps the credit: "TM Community Edition v1.4 - zekku.gg Edition"
+(`TM_VERSLONG`). The owner's "20DK" build tag is gone from both. The Lab's
+Trials name the app the same way: "No zekku.gg trials on the card", "Trials
+need a recording - import one from zekku.gg", and Next/Previous Trial's
+descriptions ("The next zekku.gg trial on the memory card."). The card file
+and the recordings keep their names (MLPRACTICE, a recording's "ML " prefix).
 
 ### Trials
 
@@ -934,7 +935,8 @@ direction outright.
 ## Banner
 
 `opening.bnr` carries the name, maker and description shown alongside the game.
-Those now read TM-CE v1.4 20DK and UnclePunch, Aitch, SNEAKY_URKEL.
+Those now read zekku.gg (the short name), TM Community Edition v1.4 - zekku.gg
+Edition (the long one), and UnclePunch, Aitch, SNEAKY_URKEL.
 
 The credits inside the banner picture are pixels in a 96x32 texture rather than
 text, so they were redrawn: the two line "UnclePunch and Aitch" is now three
