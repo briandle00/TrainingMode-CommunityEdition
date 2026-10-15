@@ -99,6 +99,17 @@ next, or what Phillip did instead).
   flag (bit 6) into `onload_slot` (`TRIAL_ONLOAD_*`, `lab_common.h`), then
   exits; the import screen sees the flag and does what pressing A on that file
   does; the Lab masks the slot back out and switches Trials on again.
+- **Which CPU slot a Trial plays** (practice file version 5). A Melee Lab
+  recording has the real game in CPU slot 1 and Phillip's simulations of the
+  moment in slots 2-6. A Trial plays slot 1, as it always did, unless the
+  request gives that Trial a chance for each slot. Then Try It's attempts,
+  once the demo has played (always slot 1: the human's recording is the real
+  game's), set Recording > CPU Slot to Random with the slot chances set to
+  the request's - an empty slot's dropped, the rest scaled to 100 - so every
+  restore picks a slot again (`Record_RerollSlotRNG`). Watch Demo stays on
+  slot 1. Leaving Trials, or a Trial without chances, puts the Lab's own
+  even chances back. Every Try It attempt's run record says the CPU slot it
+  was against (v2, 1-6).
 - State lives in statics in `src/lab.c`, not `LabData` (whose layout is saved
   in savestates); the hooks are `Trials_Think` at the top of
   `Event_Think_LabState_Normal`, `Trials_OnRestore` at the end of
@@ -126,11 +137,13 @@ below. Four parts:
 |---|---|---|---|
 | 0x0000 | 0x38 | the request | Melee Lab |
 | 0x0038 | 0x48 | the punish a Trial is about: its line (version 4) | Melee Lab |
+| 0x0080 | 0x04 | where the CPU slot chances are (version 5) | Melee Lab |
 | 0x0100 | 0x1020 | the results: a header, then 64 rows | TM-CE |
 | 0x1120 | 0x20 | the run ring's header (version 3) | TM-CE; Melee Lab makes it |
 | 0x1140 | 8 x 0x18 | the punish's steps (version 4) | Melee Lab |
 | 0x1200 | 8 x 0x40 | a routine's steps (version 2) | Melee Lab; TM-CE fills in status and order |
 | 0x1400 | 32 x 0x60 | event options (version 2) | Melee Lab; TM-CE fills in results |
+| after the options in use | n x 0x28 | each Trial's CPU slot chances (version 5) | Melee Lab |
 
 **Versions.** Version 1 is the first 0x30 bytes of the request with zeros
 after them, and results with nothing at 0x118. Version 2 adds the request's
@@ -143,6 +156,10 @@ results' `version` says which the build that wrote them speaks. Version 3
 adds the run ring; version 4 the punish at 0x38 and its steps at 0x1140,
 bytes every earlier build leaves alone (they were zero padding), so a
 version 3 build opens a version 4 Trial and counts it as it always did.
+Version 5 adds the CPU slot chances: a table after the option records in use,
+found through 0x80. An older build never reads it (its Trials play slot 1);
+it only marks every option record's result as pending at boot, a byte of the
+table included, where this build marks the records in use.
 
 **The request** (0x0000):
 
@@ -189,6 +206,23 @@ header; 8 x 24 bytes):
 
 A Trial's results row counts the steps: its goal is how many there are to
 tick (the watched ones aren't), its best progress how many an attempt got.
+
+**The CPU slot chances** (version 5; 0x80 all zeros: none, every Trial
+plays slot 1):
+
+| offset | type | |
+|---|---|---|
+| 0x80 | u8 | Trials in the table |
+| 0x81 | u8 | unused, 0 |
+| 0x82 | u16 | where the table is in block 0: after the option records in use (0x1400 + options x 0x60), which nothing else writes; a table that would overlap them or run past the block is not read |
+
+and each of the table's rows (0x28 bytes):
+
+| offset | type | |
+|---|---|---|
+| 0x00 | char[32] | the Trial, by its recording's name (the name its results row gets) |
+| 0x20 | u8[6] | percent for CPU slots 1-6, 100 in all; an empty slot's is dropped and the rest scaled |
+| 0x26 | u8[2] | unused, 0 |
 
 **The results** (0x0100):
 
@@ -293,7 +327,7 @@ steps; 32 bytes):
 | 10 Reversal Training | shieldstun ending | frames after your first actionable frame | the state you acted into; -1 hit first | the late frames allowed |
 | 11 Combo Training | a combo | hits | damage it did (percent) | frames it lasted |
 | 12 Act OoLag, 13 Fastfall Timing, 14 Act OoHitstun | the overlay's message about you | the frame it showed | frames late (frame - 1) | the late frames allowed |
-| 15 Trial (Try It) | an attempt | checklist moves landed in order | moves on the checklist | 0 |
+| 15 Trial (Try It) | an attempt | checklist moves landed in order | moves on the checklist | the CPU slot it was against, 1-6 (version 5; 0 before) |
 
 An event reports its own numbers through `event_vars->Practice_Detail(v0, v1,
 v2)` just before `Practice_Attempt`; without it a record's v0 and v1 are the

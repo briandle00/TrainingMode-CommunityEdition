@@ -6116,7 +6116,76 @@ static int stc_trials_cur = -1;
 static int stc_trial_slot = 0;          // the card and file loaded now
 static int stc_trial_file = -1;
 
+// Which CPU recording slot a Trial plays (practice file version 5). Slot 1
+// is the real game, slots 2-6 Phillip's simulations of the moment. Without
+// chances from zekku a Trial plays slot 1; with them, Try It's attempts after
+// the demo play the Lab's Random CPU slot with its chances set to them, so
+// every restore picks again. The demo is always slot 1: the human's
+// recording is the real game's.
+static u8 stc_trial_chance[REC_SLOTS];  // percent for slots 1-6, from the request
+static int stc_trial_weighted = false;  // this Trial's attempts pick a slot by them
+static int stc_trial_chances_set = false; // the Lab's CPU slot chances are ours
+
 int Trials_On(void) { return stc_trial_mode != TRIAL_OFF; }
+
+// The Lab's CPU slot chances back to its own: the filled slots shared evenly,
+// as loading a recording gives them (17, 17, 17, 17, 16, 16 for six).
+static void Trials_EvenChances(void)
+{
+    if (!stc_trial_chances_set)
+        return;
+    stc_trial_chances_set = false;
+    s16 *chances[REC_SLOTS];
+    int n = 0;
+    for (int i = 0; i < REC_SLOTS; i++) {
+        EventOption *o = &LabOptions_SlotChancesCPU[OPTSLOTCHANCE_1 + i];
+        o->val = 0;
+        o->disable = rec_data.cpu_inputs[i]->num == 0;
+        if (!o->disable)
+            chances[n++] = &o->val;
+    }
+    DistributeChances(chances, n);
+}
+
+// Try It's attempts from here on: CPU Slot Random, each filled slot as likely
+// as zekku says (an empty slot's chance dropped, the rest scaled to 100, what
+// rounding leaves to the likeliest). Record_RerollSlotRNG picks at every
+// restore.
+static void Trials_UseChances(void)
+{
+    int sum = 0;
+    for (int i = 0; i < REC_SLOTS; i++)
+        if (rec_data.cpu_inputs[i]->num != 0)
+            sum += stc_trial_chance[i];
+    if (sum <= 0)
+        return;                 // nothing but slot 1 to play, which it does
+    int left = 100, top = -1;
+    for (int i = 0; i < REC_SLOTS; i++) {
+        EventOption *o = &LabOptions_SlotChancesCPU[OPTSLOTCHANCE_1 + i];
+        if (rec_data.cpu_inputs[i]->num == 0) {
+            o->val = 0;
+            o->disable = 1;
+            continue;
+        }
+        // enabled even at 0: a filled slot the Lab finds disabled gets an even share
+        o->disable = 0;
+        o->val = stc_trial_chance[i] * 100 / sum;
+        left -= o->val;
+        if (top < 0 || stc_trial_chance[i] > stc_trial_chance[top])
+            top = i;
+    }
+    LabOptions_SlotChancesCPU[OPTSLOTCHANCE_1 + top].val += left;
+    LabOptions_Record[OPTREC_CPUSLOT].val = 0;  // Random
+    stc_trial_chances_set = true;
+}
+
+// An attempt of yours, counted with the CPU slot it was against (its run
+// record's v2: 1-6)
+static void Trials_Attempt(int passed)
+{
+    event_vars->Practice_Detail(stc_trial_progress, stc_trial_target_n, Record_GetSlot(1) + 1);
+    event_vars->Practice_Attempt(passed, stc_trial_progress, stc_trial_target_n);
+}
 
 void Trials_OnMemcardLoad(int slot, int file_no)
 {
@@ -6381,6 +6450,12 @@ static void Trials_Begin(void)
     if (stc_trial_steps_n > 0)
         memcpy(stc_trial_steps, steps, stc_trial_steps_n * sizeof(TrialStep));
 
+    // the chance of each CPU slot zekku sent with this Trial, if it sent them:
+    // Try It's attempts use them once the demo has played
+    stc_trial_weighted = stc_trial_mode == TRIAL_TRY && event_vars->Practice_SlotChances(
+        stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : NULL, stc_trial_chance);
+    Trials_EvenChances();
+
     stc_trial_target_n = -1;
     stc_trial_learning = stc_trial_mode == TRIAL_TRY;
     int hmn_playback = stc_trial_mode == TRIAL_DEMO || stc_trial_learning;
@@ -6455,7 +6530,7 @@ void Trials_OnRestore(void)
     // an attempt of yours that ended without the clear (a clear has counted itself)
     if (stc_trial_mode == TRIAL_TRY && !stc_trial_learning && stc_trial_target_n > 0 && ran
             && !stc_trial_cleared)
-        event_vars->Practice_Attempt(false, stc_trial_progress, stc_trial_target_n);
+        Trials_Attempt(false);
     if ((stc_trial_mode == TRIAL_DEMO || stc_trial_learning) && ran) {
         if (stc_trial_steps_n > 0) {
             // Melee Lab's steps are the checklist: every one to be told from the game
@@ -6472,6 +6547,10 @@ void Trials_OnRestore(void)
     if (stc_trial_learning && ran) {
         stc_trial_learning = false;
         LabOptions_Record[OPTREC_HMNMODE].val = RECMODE_HMN_OFF;
+        // zekku's chances: the CPU's slot is picked for each attempt from now
+        // (Record_LoadSavestate rerolls right after this)
+        if (stc_trial_weighted)
+            Trials_UseChances();
         Record_ChangeMode_Common();
     }
     stc_trial_frames = 0;
@@ -6622,7 +6701,7 @@ static void Trials_Tick(void)
         stc_trial_cleared = true;
         SFX_PlayCommon(1);
         // a pass is never lost to Dolphin closing: written now, while CLEAR is up
-        event_vars->Practice_Attempt(true, stc_trial_progress, stc_trial_target_n);
+        Trials_Attempt(true);
         event_vars->Practice_Save();
     }
     Trials_HUDBuild();
@@ -6755,6 +6834,10 @@ void Trials_ChangeMode(GOBJ *menu_gobj, int value)
     stc_trial_mode = value;
     if (value == TRIAL_OFF) {
         Trials_HUDShow(false);
+        // the Lab as a Trial leaves it: CPU slot 1, the slots' own chances
+        if (stc_trial_chances_set)
+            LabOptions_Record[OPTREC_CPUSLOT].val = 1;
+        Trials_EvenChances();
         return;
     }
     if (stc_trials_n < 0)

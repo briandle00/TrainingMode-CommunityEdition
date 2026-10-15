@@ -795,6 +795,7 @@ EventVars stc_event_vars = {
     .Practice_SaveNow = Practice_SaveNow,
     .Practice_Punish = Practice_Punish,
     .Practice_Count = Practice_Count,
+    .Practice_SlotChances = Practice_SlotChances,
 };
 
 static GOBJ *stc_msgmgr;

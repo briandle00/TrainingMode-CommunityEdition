@@ -27,6 +27,8 @@ _Static_assert(sizeof(PracticeFile) == PRACTICE_SIZE, "one card block");
 _Static_assert(offsetof(PracticeFile, punish) == 0x38, "punish");
 _Static_assert(offsetof(PracticeFile, punish_steps) == PRACTICE_PUNISH_STEPS_AT, "punish steps");
 _Static_assert(sizeof(PracticePunishStep) == 0x18, "punish step");
+_Static_assert(offsetof(PracticeFile, slots) == 0x80, "slot table header");
+_Static_assert(sizeof(PracticeSlotChances) == 0x28, "slot chances");
 
 // Event Mode's major scene (Scene.EventMode in ASM/Globals.s). Its first minor
 // is the CSS; the event select screen is part of the main menu.
@@ -636,7 +638,9 @@ void Practice_Boot(void)
             stc_practice.steps[i].status = PRACTICE_STEP_WAITING;
             stc_practice.steps[i].order = 0;
         }
-        for (int i = 0; i < PRACTICE_OPTIONS; i++)
+        // (the options in use only: version 5's slot table can follow them)
+        int options_n = req->options_n < PRACTICE_OPTIONS ? req->options_n : PRACTICE_OPTIONS;
+        for (int i = 0; i < options_n; i++)
             stc_practice.options[i].result = PRACTICE_OPT_PENDING;
     }
 
@@ -792,6 +796,35 @@ int Practice_Punish(const char *trial, const char **text, const void **steps)
     *text = line;
     *steps = kept;
     return n;
+}
+
+// The chance of each CPU recording slot the request gives a Trial (version 5),
+// percent for slots 1-6, into `chance`. Returns 1 when it gives this Trial
+// some, 0 when not - any Trial it doesn't name, a table that isn't where it
+// can be, a request from before version 5, a session nobody asked for: the
+// Trial plays slot 1, as it always did.
+int Practice_SlotChances(const char *trial, u8 *chance)
+{
+    PracticeSlotTable *t = &stc_practice.slots;
+    if (!stc_practice_on || stc_practice.req.version < 5 || trial == NULL || t->n == 0)
+        return 0;
+    int options_n = stc_practice.req.options_n < PRACTICE_OPTIONS
+        ? stc_practice.req.options_n : PRACTICE_OPTIONS;
+    u32 first = PRACTICE_OPTIONS_AT + options_n * sizeof(PracticeOption);
+    if (t->at < first || t->at + (u32)t->n * sizeof(PracticeSlotChances) > PRACTICE_SIZE)
+        return 0;
+    PracticeSlotChances *row = (PracticeSlotChances *)((u8 *)&stc_practice + t->at);
+    for (int i = 0; i < t->n; i++, row++) {
+        if (strncmp(row->trial, trial, sizeof(row->trial) - 1) != 0)
+            continue;
+        int sum = 0;
+        for (int s = 0; s < PRACTICE_SLOTS; s++) {
+            chance[s] = row->chance[s] <= 100 ? row->chance[s] : 100;
+            sum += chance[s];
+        }
+        return sum > 0;
+    }
+    return 0;
 }
 
 static void Practice_Message(int color, const char *format, const char *arg)

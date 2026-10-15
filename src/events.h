@@ -303,6 +303,9 @@ typedef struct EventVars
     // ...and an attempt on a row of its own beside the event's: the row's
     // name, the run record's kind (PRACTICE_REC_*), passed or not
     void (*Practice_Count)(const char *row, int kind, int passed);
+    // ...and the chance of each CPU recording slot a Trial plays, from the
+    // request (version 5): percent for slots 1-6; 0 when it gives none
+    int (*Practice_SlotChances)(const char *trial, u8 *chance);
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)

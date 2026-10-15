@@ -11,14 +11,15 @@
 //
 // Versions. A version 1 request is the first 0x30 bytes with zeros after them;
 // version 2 adds the fields from 0x30 on and the steps and options blocks;
-// version 3 the run ring; version 4 the punish a Trial is about (0x38).
+// version 3 the run ring; version 4 the punish a Trial is about (0x38);
+// version 5 the chance of each CPU recording slot in a Trial (0x80).
 // The magic stays "MLP1" either way, so an older build still opens what a
 // version 2 request's header names (Melee Lab writes a routine's first step
 // into the header too) and ignores the rest.
 
 #define PRACTICE_FILENAME "MLPRACTICE"
 #define PRACTICE_SIZE 8192                 // one card block
-#define PRACTICE_VERSION 4                 // what this build reads and writes
+#define PRACTICE_VERSION 5                 // what this build reads and writes
 #define PRACTICE_ROWS 64
 #define PRACTICE_STEPS 8
 #define PRACTICE_OPTIONS 32
@@ -83,6 +84,35 @@ typedef struct PracticePunish
     u8 steps_n;         // 0x78 steps in use at 0x1140
     u8 pad[7];          // 0x79
 } PracticePunish;       // 0x48, to 0x80
+
+// Version 5: which CPU recording slot a Trial plays. A Melee Lab recording
+// has the real game in CPU slot 1 and Phillip's simulations of the moment in
+// slots 2-6. A Trial plays slot 1, as before, unless the request has a
+// chance for each slot for it: then Try It's attempts (after the demo, which
+// is always slot 1) play a slot picked by those chances, again at every
+// restore - the Lab's own Recording > CPU Slot > Random with the slot
+// chances set to them. Watch Demo always plays slot 1.
+//
+// The chances are a table of PracticeSlotChances, one a Trial by its
+// recording's name, at `at` in block 0: Melee Lab puts it after the option
+// records in use (0x1400 + options_n * 0x60), which nothing else writes. A
+// table that would overlap them, or run past the block, is not read. An
+// older build never reads any of it, and its Trials play slot 1.
+#define PRACTICE_SLOTS 6
+
+typedef struct PracticeSlotTable
+{
+    u8 n;               // 0x80 Trials in the table; 0: none, every Trial plays slot 1
+    u8 pad;             // 0x81
+    u16 at;             // 0x82 where the table is in block 0
+} PracticeSlotTable;    // 0x04, to 0x84
+
+typedef struct PracticeSlotChances
+{
+    char trial[32];     // 0x00 the Trial, by its recording's name (its row's)
+    u8 chance[PRACTICE_SLOTS]; // 0x20 percent for CPU slots 1-6, 100 in all; an empty slot's is dropped
+    u8 pad[2];          // 0x26
+} PracticeSlotChances;  // 0x28
 
 // how a step is told from the game (PracticePunishStep.check)
 enum PracticeCheck
@@ -275,7 +305,8 @@ typedef struct PracticeFile
 {
     PracticeRequest req;                                             // 0x0000
     PracticePunish punish;                                           // 0x0038 (version 4)
-    u8 pad[0x100 - sizeof(PracticeRequest) - sizeof(PracticePunish)];
+    PracticeSlotTable slots;                                         // 0x0080 (version 5)
+    u8 pad[0x100 - sizeof(PracticeRequest) - sizeof(PracticePunish) - sizeof(PracticeSlotTable)];
     PracticeResults res;                                             // 0x0100
     PracticeRing ring;                                               // 0x1120
     PracticePunishStep punish_steps[PRACTICE_PUNISH_STEPS];          // 0x1140 (version 4)
@@ -300,5 +331,6 @@ void Practice_SaveNow(void);
 int Practice_OSDKind(const char *format);
 void Practice_OSDMessage(int queue_num, int kind, int value);
 int Practice_Punish(const char *trial, const char **text, const void **steps);
+int Practice_SlotChances(const char *trial, u8 *chance);
 
 #endif

@@ -102,6 +102,12 @@ _Static_assert(sizeof(PracticePunishStep) == 0x18, "punish step");
 _Static_assert(offsetof(PracticePunishStep, arg) == 0x02, "punish step arg");
 _Static_assert(offsetof(PracticePunishStep, label) == 0x04, "punish step label");
 _Static_assert(PRACTICE_CHECK_STATE == 13, "the checks' numbers are the file's");
+// version 5: where the CPU slot chances are, and each Trial's row of them
+_Static_assert(offsetof(PracticeFile, slots) == 0x80, "slot table");
+_Static_assert(offsetof(PracticeFile, slots) + offsetof(PracticeSlotTable, at) == 0x82, "slot table at");
+_Static_assert(sizeof(PracticeSlotChances) == 0x28, "slot chances");
+_Static_assert(offsetof(PracticeSlotChances, chance) == 0x20, "slot chances' percents");
+_Static_assert(PRACTICE_SLOTS == 6, "six CPU slots");
 // version 3: the ring's header in block 0's gap, and the 32-byte run record
 _Static_assert(offsetof(PracticeFile, ring) == 0x1120, "ring header");
 _Static_assert(sizeof(PracticeRing) == 0x20, "ring header size");
