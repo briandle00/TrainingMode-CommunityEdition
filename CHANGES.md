@@ -109,6 +109,25 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
   "Cleared - Great 5 / 5" - and On Success: Next Trial moves on once it is
   cleared (it was after every pass). A Trial with nothing to judge just
   starts over at Ready.
+- **B. One goal per kind, judged on what happened** (`PracticeTrialGoal.goal`;
+  the card's "Goal:" line, and the panel's second row in an attempt):
+  - *hits n* - "Keep it going - 3 hits": hits landed on the CPU in one punish,
+    the move the moment starts in too, the punish over by Slippi's rule (they
+    in control - slippi-js's isInControl - then 46 frames without being hit
+    or grabbed). "GREAT! 3 hits" at the n-th; "GREAT! Stock taken" if they
+    die first; "MISS - 2 of 3 hits" once the punish is over or the time is.
+  - *kill* - "Take the stock": they die, and a move of yours touched them
+    (not the one the moment starts in) or you were on the ledge - "GREAT!
+    Stock taken". A missed edgeguard's miss is "MISS - they got back" (they
+    grounded and in control) or "MISS - they lived" (the time); a punish's
+    (flag) "MISS - they got out" (the punish over). A death with nothing of
+    yours is "MISS - they fell on their own".
+  - *di* - "DI it away": the first hit you take, its last hitlag frame, the
+    stick at least half way out and within the tolerance of zekku's angle
+    (Phillip's DI): "GREAT! DI'd away", else "MISS - DI was in"; no hit
+    taken, "MISS - no hit to DI".
+  - *free* - "Free play - no goal": nothing counted, Ready at the end.
+  - *steps* - a punish's steps, as before ("Punish it - WD OoS > grab").
 - **Practice file version 6** (`PracticeTrialGoal` in practice.h): a table of
   what each Trial is, by its name, at 0x84 - the moment's kind for the card,
   the goal, Greats to clear it, the CPU slot of Phillip's line, the DI, the

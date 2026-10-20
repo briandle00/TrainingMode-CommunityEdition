@@ -6197,6 +6197,18 @@ static int stc_trial_result = TRIAL_RESULT_NONE;
 static char stc_trial_result_text[TRIAL_HUD_TEXT];
 static int stc_trial_result_timer = 0;
 static u8 stc_trial_greats[TRIAL_SET_MAX]; // this sitting's Greats, a Trial
+
+// B. One goal per kind of moment, judged on what happened (zekku's
+// PracticeTrialGoal.goal): hits in one punish by Slippi's rule, the stock
+// before they stand on the stage again, the DI on the first hit you take.
+// Each is something doing nothing can't reach.
+#define TRIAL_PUNISH_RESET 45           // Slippi's PUNISH_RESET_FRAMES: over at 46
+static int stc_trial_hits = 0;          // hits landed this attempt, the move it starts in too
+static int stc_trial_reset = 0;         // the punish's reset counter, as slippi-js's
+static int stc_trial_own = false;       // a move of yours touched them (or you took the ledge)
+static int stc_trial_di = 0;            // 0 no hit taken yet, 1 in its hitlag, 2 judged
+static float stc_trial_di_x = 0, stc_trial_di_y = 0; // the stick on its last hitlag frame
+static s16 stc_trial_hmn_lasthit = -1;
 static void Trials_HUDBuild(void);
 static void Trials_Copy(char *dst, const char *src, int size);
 
@@ -6337,6 +6349,136 @@ static void Trials_Result(int great, const char *text)
     Trials_HUDBuild();
 }
 
+// a Trial judged on a B goal (hits, the stock, the DI)
+static int Trials_Judged(void)
+{
+    if (!stc_trial_has_goal)
+        return false;
+    int g = stc_trial_goal.goal;
+    return g == TRIAL_GOAL_HITS || g == TRIAL_GOAL_KILL || g == TRIAL_GOAL_DI;
+}
+
+// slippi-js's predicates (common.ts; zekku's conversions.py), on an action state
+static int Trials_InControl(int s)
+{
+    return (0x0E <= s && s <= 0x18) || (0x27 <= s && s <= 0x29) || (0x2C < s && s <= 0x40)
+        || s == 0xD4;
+}
+static int Trials_Stunned(int s)
+{
+    return (0x4B <= s && s <= 0x5B) || s == 0x26 || s == 0xB9 || s == 0xC1   // damaged
+        || (0xDF <= s && s <= 0xE8)                                         // grabbed
+        || (((0x10A <= s && s <= 0x130) || (0x147 <= s && s <= 0x152)) && s != 0x125);
+}
+
+// a B goal on this frame of an attempt: `hit` a hit of anything's landed on
+// the CPU (the move the moment starts in too), `own` one of a move of yours
+static void Trials_Judge(FighterData *hmn_data, GOBJ *hmn, FighterData *cpu_data, int hit, int own)
+{
+    int s = cpu_data->state_id;
+    int dead = ASID_DEADDOWN <= s && s <= ASID_DEADUPFALLHITCAMERAICE;
+    char say[TRIAL_HUD_TEXT];
+    if (own)
+        stc_trial_own = true;
+    // the punish, by Slippi's rule: over once they've been in control 46 frames
+    if (Trials_Stunned(s))
+        stc_trial_reset = 0;
+    else if (stc_trial_reset == 0 && Trials_InControl(s))
+        stc_trial_reset = 1;
+    else if (stc_trial_reset > 0)
+        stc_trial_reset++;
+    int over = stc_trial_reset > TRIAL_PUNISH_RESET;
+
+    switch (stc_trial_goal.goal) {
+    case TRIAL_GOAL_HITS:
+        if (hit) {
+            stc_trial_hits++;
+            Trials_HUDBuild();
+        }
+        if (dead) {
+            Trials_Result(true, "GREAT! Stock taken");   // better than more hits
+        } else if (stc_trial_hits >= stc_trial_goal.n) {
+            sprintf(say, "GREAT! %d hits", stc_trial_hits);
+            Trials_Result(true, say);
+        } else if (over) {
+            sprintf(say, "MISS - %d of %d hits", stc_trial_hits, stc_trial_goal.n);
+            Trials_Result(false, say);
+        }
+        break;
+    case TRIAL_GOAL_KILL: {
+        // the ledge is yours too: a ledge-hog takes a stock with no hit
+        int hs = hmn_data->state_id;
+        if (hs == ASID_CLIFFCATCH || hs == ASID_CLIFFWAIT)
+            stc_trial_own = true;
+        if (dead) {
+            Trials_Result(stc_trial_own, stc_trial_own ? "GREAT! Stock taken"
+                                                       : "MISS - they fell on their own");
+        } else if (stc_trial_goal.flags & TRIAL_GOAL_PUNISH) {
+            if (over)
+                Trials_Result(false, "MISS - they got out");
+        } else if (cpu_data->phys.air_state == 0 && Trials_InControl(s)) {
+            Trials_Result(false, "MISS - they got back");
+        }
+        break;
+    }
+    case TRIAL_GOAL_DI: {
+        int victim = IsHitlagVictim(hmn);
+        if (stc_trial_di == 0 && victim && hmn_data->dmg.atk_instance_hurtby != stc_trial_hmn_lasthit) {
+            stc_trial_hmn_lasthit = hmn_data->dmg.atk_instance_hurtby;
+            stc_trial_di = 1;
+        }
+        if (stc_trial_di == 1) {
+            if (hmn_data->flags.hitlag) {
+                stc_trial_di_x = hmn_data->input.lstick.X;
+                stc_trial_di_y = hmn_data->input.lstick.Y;
+            } else {
+                // the hitlag is over: the stick on its last frame is the DI
+                stc_trial_di = 2;
+                float mag = sqrtf(stc_trial_di_x * stc_trial_di_x + stc_trial_di_y * stc_trial_di_y);
+                int ok = false;
+                if (mag >= 0.5f && stc_trial_goal.di >= 0) {
+                    float a = atan2(stc_trial_di_y, stc_trial_di_x) * 180.f / M_PI;
+                    float d = a - stc_trial_goal.di;
+                    while (d > 180.f) d -= 360.f;
+                    while (d < -180.f) d += 360.f;
+                    ok = fabs(d) <= stc_trial_goal.di_tol;
+                }
+                Trials_Result(ok, ok ? "GREAT! DI'd away" : "MISS - DI was in");
+            }
+        }
+        break;
+    }
+    }
+}
+
+// an attempt's time is up with no result yet: a miss, said as what it got to
+static void Trials_TimeUp(void)
+{
+    char say[TRIAL_HUD_TEXT];
+    if (Trials_Judged()) {
+        switch (stc_trial_goal.goal) {
+        case TRIAL_GOAL_HITS:
+            sprintf(say, "MISS - %d of %d hits", stc_trial_hits, stc_trial_goal.n);
+            break;
+        case TRIAL_GOAL_KILL:
+            sprintf(say, stc_trial_goal.flags & TRIAL_GOAL_PUNISH ? "MISS - they got out"
+                                                                 : "MISS - they lived");
+            break;
+        default:
+            sprintf(say, stc_trial_di ? "MISS - DI was in" : "MISS - no hit to DI");
+        }
+        Trials_Result(false, say);
+        return;
+    }
+    if (stc_trial_target_n > 0) {
+        sprintf(say, stc_trial_steps_n > 0 ? "MISS - %d of %d steps" : "MISS - %d of %d hits",
+                stc_trial_progress, stc_trial_target_n);
+        Trials_Result(false, say);
+        return;
+    }
+    Record_LoadSavestate(rec_state);    // nothing to judge: Ready again
+}
+
 // the frame the attempt is judged up to: zekku's, or the recording's end
 static int Trials_EndFrame(void)
 {
@@ -6425,6 +6567,14 @@ static void Trials_GoalText(char *out, int size)
         Trials_Copy(out, "Punish it - ", size);
         int k = strlen(out);
         Trials_Copy(out + k, stc_trial_punish, size - k);
+        return;
+    }
+    if (!stc_trial_has_goal)
+        return;
+    switch (stc_trial_goal.goal) {
+    case TRIAL_GOAL_HITS: sprintf(out, "Keep it going - %d hits", stc_trial_goal.n); break;
+    case TRIAL_GOAL_KILL: sprintf(out, "Take the stock"); break;
+    case TRIAL_GOAL_DI: sprintf(out, "DI it away"); break;
     }
 }
 
@@ -6446,6 +6596,10 @@ static int Trials_ReadyRows(void)
     if (goal[0]) {
         sprintf(r[n].label, "Goal:");
         Trials_Copy(r[n].info, goal, TRIAL_HUD_TEXT);
+        n++;
+    } else if (stc_trial_has_goal && stc_trial_goal.goal == TRIAL_GOAL_FREE) {
+        sprintf(r[n].label, "Free play - no goal");
+        r[n].info[0] = 0;
         n++;
     }
     // the Greats so far, of the clears it takes
@@ -6504,6 +6658,26 @@ static void Trials_HUDBuild(void)
     else
         sprintf(info, stc_trial_steps_n > 0 ? "%d of %d done" : "%d of %d landed",
                 stc_trial_progress, stc_trial_target_n);
+    // a B goal: where it stands, and the goal under it
+    if (stc_trial_has_goal && stc_trial_result == TRIAL_RESULT_NONE
+            && stc_trial_watching == TRIAL_WATCH_NONE && stc_trial_mode == TRIAL_TRY
+            && (Trials_Judged() || stc_trial_goal.goal == TRIAL_GOAL_FREE)) {
+        switch (stc_trial_goal.goal) {
+        case TRIAL_GOAL_HITS: sprintf(info, "%d of %d hits", stc_trial_hits, stc_trial_goal.n); break;
+        case TRIAL_GOAL_KILL: sprintf(info, "Take the stock"); break;
+        case TRIAL_GOAL_DI: sprintf(info, "DI it away"); break;
+        default: sprintf(info, "Free play"); break;
+        }
+        n++;
+        char goal[64];
+        Trials_GoalText(goal, sizeof(goal));
+        if (goal[0]) {
+            sprintf(stc_trial_panel[n].label, "Goal:");
+            Trials_Copy(stc_trial_panel[n].info, goal, TRIAL_HUD_TEXT);
+            n++;
+        }
+        goto rows_done;
+    }
     n++;
 
     // the punish Melee Lab sent it with, in a line
@@ -6755,7 +6929,7 @@ static void Trials_Begin(void)
             need += stc_trial_steps[i].check != TRIAL_CHECK_WATCH;
         stc_trial_target_n = need;
     } else if (stc_trial_has_goal && stc_trial_goal.goal != TRIAL_GOAL_DEMO) {
-        stc_trial_target_n = 0;
+        stc_trial_target_n = Trials_Judged() ? 1 : 0;   // (one goal; free play none)
     }
     stc_trial_learning = stc_trial_mode == TRIAL_TRY && stc_trial_target_n < 0;
     Trials_WatchEnd();
@@ -6902,6 +7076,11 @@ void Trials_OnRestore(void)
         Trials_Attempt(false);
     stc_trial_result = TRIAL_RESULT_NONE;
     stc_trial_result_timer = 0;
+    stc_trial_hits = 0;
+    stc_trial_reset = 0;
+    stc_trial_own = false;
+    stc_trial_di = 0;
+    stc_trial_hmn_lasthit = -1;
     // the demo's loop counts only when it played through by itself
     ran = ran && !stc_trial_cut;
     if ((stc_trial_mode == TRIAL_DEMO || stc_trial_learning) && ran) {
@@ -7165,14 +7344,7 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     // with nothing to judge, just Ready again
     if (stc_trial_mode == TRIAL_TRY && stc_trial_attempting && !stc_trial_learning
             && Record_GetCurrFrame() >= Trials_EndFrame()) {
-        if (stc_trial_target_n > 0) {
-            char miss[TRIAL_HUD_TEXT];
-            sprintf(miss, stc_trial_steps_n > 0 ? "MISS - %d of %d steps" : "MISS - %d of %d hits",
-                    stc_trial_progress, stc_trial_target_n);
-            Trials_Result(false, miss);
-        } else {
-            Record_LoadSavestate(rec_state);
-        }
+        Trials_TimeUp();
         return;
     }
 
@@ -7215,10 +7387,19 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     if (grabbed && !stc_trial_grabbed)
         landed = true;
     stc_trial_grabbed = grabbed;
+    int hit_any = landed;
     // what the move the moment started in lands is the real game's
     if (inherited)
         landed = false;
     int move = landed ? Trials_MoveClass(hmn_data->state_id) : -1;
+
+    // a B goal: judged on what happens, every frame of an attempt
+    if (Trials_Judged()) {
+        if (stc_trial_mode == TRIAL_TRY && stc_trial_attempting
+                && stc_trial_watching == TRIAL_WATCH_NONE)
+            Trials_Judge(hmn_data, hmn, cpu_data, hit_any, landed);
+        return;
+    }
 
     // a Trial Melee Lab sent with its steps: those are the checklist
     if (stc_trial_steps_n > 0) {
