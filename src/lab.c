@@ -6306,7 +6306,14 @@ static void Trials_UseChances(void)
     int left = 100, top = -1;
     for (int i = 0; i < REC_SLOTS; i++) {
         EventOption *o = &LabOptions_SlotChancesCPU[OPTSLOTCHANCE_1 + i];
-        if (rec_data.cpu_inputs[i]->num == 0 || (skip_real && i == 0)) {
+        if (skip_real && i == 0 && rec_data.cpu_inputs[i]->num != 0) {
+            // enabled at 0, never picked (disabled, the Lab would hand a filled
+            // slot an even share again)
+            o->val = 0;
+            o->disable = 0;
+            continue;
+        }
+        if (rec_data.cpu_inputs[i]->num == 0) {
             o->val = 0;
             o->disable = 1;
             continue;
