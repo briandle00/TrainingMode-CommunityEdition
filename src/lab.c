@@ -6038,6 +6038,16 @@ static s16 stc_trial_lasthit = -1;
 static int stc_trial_grabbed = false;
 static int stc_trial_frames = 0;        // frames played since the last restore
 static int stc_trial_killed = false;    // the demo's kill: the checklist ends there
+// A demo loop cut short - Restart, a takeover of the demo's human - is not
+// the demo: its moves never become the checklist, and the demo plays again.
+static int stc_trial_cut = false;
+// The human's action as the moment starts, for as long as it lasts (-2: not
+// seen yet this loop, -1: over). A move already under way at the savestate
+// was the real game's, not yours: what it lands is neither on the checklist
+// nor ticks it, so doing nothing never clears a Trial (2026-10-20: the
+// savestate a frame before a punish's dtilt landed it, and every idle
+// attempt was a pass).
+static int stc_trial_inherit = -2;
 
 // The punish Melee Lab says this Trial is about (its practice request, version
 // 4): a line on the panel, "WD OoS > grab", and the proving run as steps -
@@ -6330,7 +6340,7 @@ static void Trials_HUDBuild(void)
     }
     if (n == top) {     // nothing to list yet
         sprintf(stc_trial_panel[n].label, "  ");
-        sprintf(stc_trial_panel[n].info, stc_trial_target_n == 0 ? "get where it ends up" : "...");
+        sprintf(stc_trial_panel[n].info, stc_trial_target_n == 0 ? "free play: nothing counted" : "...");
         n++;
     }
 rows_done:
@@ -6467,6 +6477,12 @@ static void Trials_Begin(void)
     // loop the moment: restore once the recording(s) playing run out
     LabOptions_Record[OPTREC_LOOP].val = 0;
     LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_PLAYBACK_END;
+    // a new start: what played before (the last Trial, Watch Demo before Try
+    // It) is no loop of this one's demo. Without this the restore below took
+    // the frames already played for a demo that ran through - Try It skipped
+    // its demo and took the moves of the loop before as its checklist.
+    stc_trial_frames = 0;
+    stc_trial_cut = false;
     Record_LoadSavestate(rec_state);
     Trials_HUDShow(true);
     Trials_HUDBuild();
@@ -6531,6 +6547,8 @@ void Trials_OnRestore(void)
     if (stc_trial_mode == TRIAL_TRY && !stc_trial_learning && stc_trial_target_n > 0 && ran
             && !stc_trial_cleared)
         Trials_Attempt(false);
+    // the demo's loop counts only when it played through by itself
+    ran = ran && !stc_trial_cut;
     if ((stc_trial_mode == TRIAL_DEMO || stc_trial_learning) && ran) {
         if (stc_trial_steps_n > 0) {
             // Melee Lab's steps are the checklist: every one to be told from the game
@@ -6554,6 +6572,8 @@ void Trials_OnRestore(void)
         Record_ChangeMode_Common();
     }
     stc_trial_frames = 0;
+    stc_trial_cut = false;
+    stc_trial_inherit = -2;
     stc_trial_seq_n = 0;
     stc_trial_progress = 0;
     stc_trial_cleared = false;
@@ -6786,18 +6806,35 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     if (state == ASID_KNEEBEND)
         stc_trial_knee_y = hmn_data->phys.pos.Y;
     int changed = Trials_History(state, again);
+    // the move the moment started in: over once the human's action changes
+    // (or starts over)
+    if (stc_trial_inherit == -2)
+        stc_trial_inherit = state;
+    else if (stc_trial_inherit >= 0 && (state != stc_trial_inherit || again))
+        stc_trial_inherit = -1;
+    int inherited = stc_trial_inherit >= 0;
+
+    // a demo whose human was taken over is the player's, not the demo
+    if ((stc_trial_mode == TRIAL_DEMO || stc_trial_learning) && stc_playback_cancelled_hmn
+            && !Record_PastLastInput(0))
+        stc_trial_cut = true;
 
     // the same test as the CPU counter options: a new attack instance put the
-    // CPU in hitlag, or the CPU has just been grabbed
+    // CPU in hitlag, or the CPU has just been grabbed. A hit on the CPU's
+    // shield is no hit: it lands nothing (zekku's steps are hits that did
+    // damage, trial_steps.py)
     int landed = false;
     if (IsHitlagVictim(cpu) && cpu_data->dmg.atk_instance_hurtby != stc_trial_lasthit) {
         stc_trial_lasthit = cpu_data->dmg.atk_instance_hurtby;
-        landed = true;
+        landed = cpu_data->state_id != ASID_GUARDSETOFF;
     }
     int grabbed = CPU_IsGrabbed(cpu, hmn);
     if (grabbed && !stc_trial_grabbed)
         landed = true;
     stc_trial_grabbed = grabbed;
+    // what the move the moment started in lands is the real game's
+    if (inherited)
+        landed = false;
     int move = landed ? Trials_MoveClass(hmn_data->state_id) : -1;
 
     // a Trial Melee Lab sent with its steps: those are the checklist
@@ -6847,8 +6884,12 @@ void Trials_ChangeMode(GOBJ *menu_gobj, int value)
 
 void Trials_Restart(GOBJ *menu_gobj)
 {
-    if (rec_state->is_exist == 1)
-        Record_LoadSavestate(rec_state);
+    if (rec_state->is_exist != 1)
+        return;
+    // a demo restarted part way is no loop of the demo: it plays again
+    if (stc_trial_mode == TRIAL_DEMO || stc_trial_learning)
+        stc_trial_cut = true;
+    Record_LoadSavestate(rec_state);
 }
 
 void Snap_CObjThink(GOBJ *gobj)

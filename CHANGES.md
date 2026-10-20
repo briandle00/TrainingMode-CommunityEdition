@@ -50,6 +50,28 @@ next, or what Phillip did instead).
   move, dash grab is grab, slow and quick ledge/getup attacks are one; a
   special is its own state. "Landed" is the CPU counter options' test: a new
   attack instance puts the CPU in hitlag, or the CPU has just been grabbed.
+  A hit on the CPU's shield lands nothing (zekku's own steps are hits that
+  did damage).
+- **What doesn't count** (2026-10-20, branch `practice-loop-trial-review`;
+  the owner: "one time I just did nothing and it counted as a pass"):
+  - *The move the moment starts in.* A savestate can land inside a move:
+    tm_replay steps back from a punish's first hitlag frame to the last clean
+    one, which is the opening move's startup. What that move lands is the
+    real game's, not yours: it is neither on the checklist (in the demo) nor
+    ticks it (in Try It). The move is over once the human's action changes or
+    starts over. Before this, a one-hit punish's Trial cleared by itself
+    every second with the controller untouched (33 of 33 in 38 s), and a
+    longer one ticked its first move for free. A Trial whose only hits came
+    from that move has nothing to copy: `no hits to copy`, `free play:
+    nothing counted` (it was "get where it ends up", which judged nothing).
+  - *A demo loop cut short.* A new start (Next/Previous Trial, D-Pad
+    Left/Right, Trial changed in the menu, the next trial after a clear) now
+    starts with no frames played: before, the restore that starts it took the
+    frames of what played before for a demo that ran through, so Try It
+    skipped its demo and used the last loop's moves (another Trial's, or a
+    half-played Watch Demo's) as the checklist. Restart during the demo, or
+    taking the demo's human over (Playback Takeover), makes that loop not the
+    demo: its moves are not the checklist and the demo plays again.
 - **The checklist stays on screen** while the trial is up, in the same info
   panel the other trainers use (`HUD_DrawInfoPanel` from a GX link, like
   `laserland.c`): `Trial 3/12` with how many of the moves are in, then one row
