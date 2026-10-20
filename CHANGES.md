@@ -424,7 +424,7 @@ steps; 32 bytes):
 | 10 Reversal Training | shieldstun ending | frames after your first actionable frame | the state you acted into; -1 hit first | the late frames allowed |
 | 11 Combo Training | a combo | hits | damage it did (percent) | frames it lasted |
 | 12 Act OoLag, 13 Fastfall Timing, 14 Act OoHitstun | the overlay's message about you | the frame it showed | frames late (frame - 1) | the late frames allowed |
-| 15 Trial (Try It) | an attempt | checklist moves landed in order | moves on the checklist | the CPU slot it was against, 1-6 (version 5; 0 before) |
+| 15 Trial (Try It) | an attempt | checklist moves landed in order | moves on the checklist | the CPU slot it was against, 1-6 (version 5; 0 before), in the low byte; the Trial's row in the request's goal table, from 1, in the high byte (0: a Trial the request doesn't name, or a build before practice-loop-trials-v2-polish) |
 
 An event reports its own numbers through `event_vars->Practice_Detail(v0, v1,
 v2)` just before `Practice_Attempt`; without it a record's v0 and v1 are the

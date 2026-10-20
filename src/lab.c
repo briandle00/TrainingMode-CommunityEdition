@@ -4674,7 +4674,7 @@ void Inputs_Think(GOBJ *gobj)
     Controller *controllers = gobj->userdata;
     bool show[4] = {false};
 
-    if (Pause_CheckStatus(1) != 2) {
+    if (Pause_CheckStatus(1) != 2 && !Trials_CardUp()) {
         switch (LabOptions_General[OPTGEN_INPUT].val) {
         case INPUTDISPLAY_OFF:
             break;
@@ -4999,6 +4999,7 @@ void Record_GX(GOBJ *gobj, int pass)
 {
     bool hidden = *(u8*)(R13 + -0x4948);
     hidden |= LabOptions_Record[OPTREC_CPUMODE].val == 0 && LabOptions_Record[OPTREC_HMNMODE].val == 0;
+    hidden |= Trials_CardUp();
     rec_data.text->hidden = hidden;
     if (hidden)
         return;
@@ -6168,6 +6169,7 @@ typedef struct TrialGoal
 } TrialGoal;            // PracticeTrialGoal, 0x60
 static TrialGoal stc_trial_goal;
 static int stc_trial_has_goal = false;
+static int stc_trial_goal_row = 0;      // its row in the request's table, from 1 (0: none)
 
 // Try It, trials v2 (the owner's pick, 2026-10-20): the Trial opens frozen on
 // the moment's first frame - Ready - and nothing moves until you do. Any stick
@@ -6228,6 +6230,9 @@ static void Trials_Copy(char *dst, const char *src, int size);
 static int Trials_Tier2(void);
 
 int Trials_On(void) { return stc_trial_mode != TRIAL_OFF; }
+// the Ready card is up: the Lab's HUD that would draw over it (Recording's
+// playback bar and its arrow, the input display's controllers) stays hidden
+int Trials_CardUp(void) { return stc_trial_mode == TRIAL_TRY && stc_trial_ready; }
 
 // Phillip's line: the human's recording slot 2 (his run of the moment) with
 // the CPU slot zekku names for it
@@ -6331,11 +6336,15 @@ static void Trials_UseChances(void)
     stc_trial_chances_set = true;
 }
 
-// An attempt of yours, counted with the CPU slot it was against (its run
-// record's v2: 1-6)
+// An attempt of yours, counted with the CPU slot it was against and the Trial
+// it was (its run record's v2: the slot, 1-6, in the low byte; the Trial's row
+// in the request's goal table, from 1, in the high byte; 0 for a Trial the
+// request doesn't name)
 static void Trials_Attempt(int passed)
 {
-    event_vars->Practice_Detail(stc_trial_progress, stc_trial_target_n, Record_GetSlot(1) + 1);
+    int row = stc_trial_has_goal && stc_trial_goal_row < 128 ? stc_trial_goal_row : 0;
+    event_vars->Practice_Detail(stc_trial_progress, stc_trial_target_n,
+                                (Record_GetSlot(1) + 1) | (row << 8));
     event_vars->Practice_Attempt(passed, stc_trial_progress, stc_trial_target_n);
 }
 
@@ -7083,8 +7092,11 @@ static void Trials_Begin(void)
     Trials_EvenChances();
 
     // what zekku says the Trial is (version 6), if it says
-    stc_trial_has_goal = event_vars->Practice_TrialGoal != NULL && event_vars->Practice_TrialGoal(
+    // (its row in the request's table, from 1: what each attempt's run record
+    // says it was, so a set's records tell their Trials apart)
+    stc_trial_goal_row = event_vars->Practice_TrialGoal == NULL ? 0 : event_vars->Practice_TrialGoal(
         stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : NULL, &stc_trial_goal);
+    stc_trial_has_goal = stc_trial_goal_row > 0;
     if (!stc_trial_has_goal)
         memset(&stc_trial_goal, 0, sizeof(stc_trial_goal));
 

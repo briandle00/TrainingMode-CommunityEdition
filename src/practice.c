@@ -828,9 +828,10 @@ int Practice_SlotChances(const char *trial, u8 *chance)
 }
 
 // What the request says a Trial is (version 6): its PracticeTrialGoal, copied
-// into `goal` with its strings ended. Returns 1 when the request names this
-// Trial, 0 when not - a Trial it doesn't name, a table that isn't where it can
-// be, a request from before version 6: the Trial is a version 5 one.
+// into `goal` with its strings ended. Returns its row in the table, from 1,
+// when the request names this Trial (a Trial attempt's run record carries it),
+// 0 when not - a Trial it doesn't name, a table that isn't where it can be, a
+// request from before version 6: the Trial is a version 5 one.
 int Practice_TrialGoal(const char *trial, void *goal)
 {
     PracticeGoalTable *t = &stc_practice.goals;
@@ -851,7 +852,7 @@ int Practice_TrialGoal(const char *trial, void *goal)
         out->kind[sizeof(out->kind) - 1] = 0;
         if (out->goal >= PRACTICE_GOAL_COUNT)
             out->goal = PRACTICE_GOAL_FREE;     // a goal this build can't judge judges nothing
-        return 1;
+        return i + 1;
     }
     return 0;
 }

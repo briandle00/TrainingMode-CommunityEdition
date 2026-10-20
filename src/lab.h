@@ -3848,6 +3848,7 @@ void Trials_OnRestore(void);
 void Trials_OnMemcardLoad(int slot, int file_no);
 void Trials_Resume(int onload_bits);
 int Trials_On(void);
+int Trials_CardUp(void);
 int Trials_PauseCheck(int paused, HSD_Pad *pad);
 
 static EventOption LabOptions_Trials[OPTTRIAL_COUNT] = {
