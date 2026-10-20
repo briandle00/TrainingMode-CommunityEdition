@@ -1188,6 +1188,14 @@ void Lab_Exit(GOBJ *menu)
     Match_EndVS();
 }
 
+// the info display's draw: nothing while the Ready card is up
+static void InfoDisplay_GX(GOBJ *gobj, int pass)
+{
+    if (Trials_CardUp())
+        return;
+    GXLink_Common(gobj, pass);
+}
+
 // Event Functions
 GOBJ *InfoDisplay_Init(int ply)
 {
@@ -1202,7 +1210,7 @@ GOBJ *InfoDisplay_Init(int ply)
     // Add to gobj
     GObj_AddObject(idGOBJ, 3, menu);
     // Add gxlink
-    GObj_AddGXLink(idGOBJ, GXLink_Common, GXLINK_INFDISP, GXPRI_INFDISP);
+    GObj_AddGXLink(idGOBJ, InfoDisplay_GX, GXLINK_INFDISP, GXPRI_INFDISP);
     // Save pointers to corners
     JOBJ *corners[4];
     JOBJ_GetChild(menu, corners, 2, 3, 4, 5, -1);
@@ -4790,6 +4798,16 @@ void Inputs_Think(GOBJ *gobj)
     }
 }
 
+// the input display's draw: nothing while the Ready card is up. Inputs_Think
+// moves a hidden controller far back on Z, which a paused frame still drew in
+// front of the card (the Ready screen is the Lab's pause)
+static void Inputs_GX(GOBJ *gobj, int pass)
+{
+    if (Trials_CardUp())
+        return;
+    GXLink_Common(gobj, pass);
+}
+
 void Inputs_Init()
 {
     // Create Input Display GOBJ
@@ -4842,7 +4860,7 @@ void Inputs_Init()
     }
 
     GObj_AddObject(input_gobj, 3, root);                              // add to gobj
-    GObj_AddGXLink(input_gobj, GXLink_Common, INPUT_GXLINK, INPUT_GXPRI); // add gx link
+    GObj_AddGXLink(input_gobj, Inputs_GX, INPUT_GXLINK, INPUT_GXPRI); // add gx link
 }
 
 void Record_CopySlot(GOBJ *menu_gobj) {
