@@ -827,6 +827,35 @@ int Practice_SlotChances(const char *trial, u8 *chance)
     return 0;
 }
 
+// What the request says a Trial is (version 6): its PracticeTrialGoal, copied
+// into `goal` with its strings ended. Returns 1 when the request names this
+// Trial, 0 when not - a Trial it doesn't name, a table that isn't where it can
+// be, a request from before version 6: the Trial is a version 5 one.
+int Practice_TrialGoal(const char *trial, void *goal)
+{
+    PracticeGoalTable *t = &stc_practice.goals;
+    if (!stc_practice_on || stc_practice.req.version < 6 || trial == NULL || t->n == 0)
+        return 0;
+    int options_n = stc_practice.req.options_n < PRACTICE_OPTIONS
+        ? stc_practice.req.options_n : PRACTICE_OPTIONS;
+    u32 first = PRACTICE_OPTIONS_AT + options_n * sizeof(PracticeOption);
+    if (t->at < first || t->at + (u32)t->n * sizeof(PracticeTrialGoal) > PRACTICE_SIZE)
+        return 0;
+    PracticeTrialGoal *row = (PracticeTrialGoal *)((u8 *)&stc_practice + t->at);
+    for (int i = 0; i < t->n; i++, row++) {
+        if (strncmp(row->trial, trial, sizeof(row->trial) - 1) != 0)
+            continue;
+        PracticeTrialGoal *out = goal;
+        *out = *row;
+        out->trial[sizeof(out->trial) - 1] = 0;
+        out->kind[sizeof(out->kind) - 1] = 0;
+        if (out->goal >= PRACTICE_GOAL_COUNT)
+            out->goal = PRACTICE_GOAL_FREE;     // a goal this build can't judge judges nothing
+        return 1;
+    }
+    return 0;
+}
+
 static void Practice_Message(int color, const char *format, const char *arg)
 {
     Message_Display(PRACTICE_OSD_MISC, MSGQUEUE_GENERAL, color, (char *)format, arg);

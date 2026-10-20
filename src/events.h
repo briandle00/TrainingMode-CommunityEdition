@@ -306,6 +306,9 @@ typedef struct EventVars
     // ...and the chance of each CPU recording slot a Trial plays, from the
     // request (version 5): percent for slots 1-6; 0 when it gives none
     int (*Practice_SlotChances)(const char *trial, u8 *chance);
+    // ...and what the Trial is, from the request (version 6): its
+    // PracticeTrialGoal copied into `goal`; 0 when the request names none
+    int (*Practice_TrialGoal)(const char *trial, void *goal);
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)

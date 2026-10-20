@@ -72,6 +72,36 @@ next, or what Phillip did instead).
     half-played Watch Demo's) as the checklist. Restart during the demo, or
     taking the demo's human over (Playback Takeover), makes that loop not the
     demo: its moves are not the checklist and the demo plays again.
+
+### Trials v2 (branch `practice-loop-trials-v2`, 2026-10-20)
+
+The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
+
+- **A. Ready.** Try It opens frozen on the moment's first frame (the Lab's
+  pause, as Recording's Start Paused holds it) and nothing moves until you
+  do. A card in the middle of the screen says what it is and what to press:
+
+      Trial 2/5 - Missed Edgeguard
+      Goal: ...                      (when there is one)
+      Move to start
+      D-Down: Watch your game
+      D-Up: Watch Phillip            (when zekku sent Phillip's line)
+      D-Left/Right: Other Trials     (when the set has more than one)
+
+  Any stick, button or trigger starts the attempt at once; D-Down plays your
+  real game once (both recordings, slot 1; Playback Takeover off while it
+  plays) and D-Up Phillip's line once (HMN slot 2 with the CPU slot zekku
+  names), each "Watching your game" / "Watching Phillip's line" on the panel,
+  then Ready again; D-Left/Right go to the other Trials from the Ready
+  screen too. After every attempt - the recording run out, or a clear - it
+  is Ready again. In Trials D-Down no longer places the CPU. Watch Demo (the
+  menu's) judges nothing and says "watch the demo" all along, never "0 of 2
+  landed". A Trial whose checklist is the demo's (zekku names no goal for
+  it) plays the demo once first, as Try It did, then holds at Ready.
+- **Practice file version 6** (`PracticeTrialGoal` in practice.h): a table of
+  what each Trial is, by its name, at 0x84 - the moment's kind for the card,
+  the goal, Greats to clear it, the CPU slot of Phillip's line, the DI, the
+  real game's hit frames. A Trial it doesn't name is a version 5 Trial.
 - **The checklist stays on screen** while the trial is up, in the same info
   panel the other trainers use (`HUD_DrawInfoPanel` from a GX link, like
   `laserland.c`): `Trial 3/12` with how many of the moves are in, then one row

@@ -12,14 +12,15 @@
 // Versions. A version 1 request is the first 0x30 bytes with zeros after them;
 // version 2 adds the fields from 0x30 on and the steps and options blocks;
 // version 3 the run ring; version 4 the punish a Trial is about (0x38);
-// version 5 the chance of each CPU recording slot in a Trial (0x80).
+// version 5 the chance of each CPU recording slot in a Trial (0x80);
+// version 6 what each Trial is and what it is judged on (0x84).
 // The magic stays "MLP1" either way, so an older build still opens what a
 // version 2 request's header names (Melee Lab writes a routine's first step
 // into the header too) and ignores the rest.
 
 #define PRACTICE_FILENAME "MLPRACTICE"
 #define PRACTICE_SIZE 8192                 // one card block
-#define PRACTICE_VERSION 5                 // what this build reads and writes
+#define PRACTICE_VERSION 6                 // what this build reads and writes
 #define PRACTICE_ROWS 64
 #define PRACTICE_STEPS 8
 #define PRACTICE_OPTIONS 32
@@ -113,6 +114,53 @@ typedef struct PracticeSlotChances
     u8 chance[PRACTICE_SLOTS]; // 0x20 percent for CPU slots 1-6, 100 in all; an empty slot's is dropped
     u8 pad[2];          // 0x26
 } PracticeSlotChances;  // 0x28
+
+// Version 6: what each Trial is (zekku's trials v2, 2026-10-20). A table of
+// PracticeTrialGoal, one a Trial by its recording's name, at `at` in block 0
+// (zekku puts it after the slot table, or after the option records when there
+// is none). It names the kind of moment for the Ready screen, the goal the
+// Trial is judged on (B), how many clears it takes, which CPU slot plays
+// Phillip's line with the human's slot 2 (D-Up), the frames the real game's
+// hits came on (D: the CPU stops pressing the real game's buttons once an
+// attempt goes another way) and the tier of Phillip's options (E). A Trial the
+// table doesn't name is a version 5 Trial: its checklist is the demo's.
+enum PracticeGoalKind
+{
+    PRACTICE_GOAL_DEMO,     // 0 the moves the demo lands, in order (the version 5 Trial)
+    PRACTICE_GOAL_FREE,     // 1 free play, nothing judged
+    PRACTICE_GOAL_STEPS,    // 2 the punish's steps (PracticePunish), in order
+    PRACTICE_GOAL_HITS,     // 3 n hits in one punish, Slippi's: they never actionable 45 frames in a row
+    PRACTICE_GOAL_KILL,     // 4 the stock, before they stand on the stage again
+    PRACTICE_GOAL_DI,       // 5 the stick on the first hit's last hitlag frame within tol of di
+    PRACTICE_GOAL_COUNT
+};
+#define PRACTICE_GOAL_TIERED 0x01   // flags: Phillip's options (the slot chances) after a clear
+#define PRACTICE_GOAL_PUNISH 0x02   // flags: a punish's stock (a miss is "they got out")
+#define PRACTICE_GOAL_HITS_N 8
+
+typedef struct PracticeGoalTable
+{
+    u8 n;               // 0x84 Trials in the table; 0: none
+    u8 pad;             // 0x85
+    u16 at;             // 0x86 where the table is in block 0
+} PracticeGoalTable;    // 0x04, to 0x88
+
+typedef struct PracticeTrialGoal
+{
+    char trial[32];     // 0x00 the Trial, by its recording's name (its row's)
+    char kind[20];      // 0x20 the moment's kind as the Ready screen says it ("Missed Edgeguard")
+    u8 goal;            // 0x34 PracticeGoalKind
+    u8 n;               // 0x35 hits to land (GOAL_HITS)
+    u8 clears;          // 0x36 Greats that clear it (0: 5)
+    u8 line_slot;       // 0x37 CPU slot (2-6) playing Phillip's line with HMN slot 2; 0 none
+    s16 di;             // 0x38 the DI's angle in degrees (0 right, 90 up); -1 none
+    u8 di_tol;          // 0x3A how far off it may be, degrees
+    u8 flags;           // 0x3B PRACTICE_GOAL_*
+    u16 cpu_hits[PRACTICE_GOAL_HITS_N]; // 0x3C frames from the savestate the real game's hits on the CPU came on; 0xFFFF none
+    u16 hmn_hits[PRACTICE_GOAL_HITS_N]; // 0x4C ... and on the human
+    u16 end;            // 0x5C the frame the judging ends on (0: the recording's end)
+    u8 pad[2];          // 0x5E
+} PracticeTrialGoal;    // 0x60
 
 // how a step is told from the game (PracticePunishStep.check)
 enum PracticeCheck
@@ -306,7 +354,9 @@ typedef struct PracticeFile
     PracticeRequest req;                                             // 0x0000
     PracticePunish punish;                                           // 0x0038 (version 4)
     PracticeSlotTable slots;                                         // 0x0080 (version 5)
-    u8 pad[0x100 - sizeof(PracticeRequest) - sizeof(PracticePunish) - sizeof(PracticeSlotTable)];
+    PracticeGoalTable goals;                                         // 0x0084 (version 6)
+    u8 pad[0x100 - sizeof(PracticeRequest) - sizeof(PracticePunish) - sizeof(PracticeSlotTable)
+           - sizeof(PracticeGoalTable)];
     PracticeResults res;                                             // 0x0100
     PracticeRing ring;                                               // 0x1120
     PracticePunishStep punish_steps[PRACTICE_PUNISH_STEPS];          // 0x1140 (version 4)
@@ -332,5 +382,6 @@ int Practice_OSDKind(const char *format);
 void Practice_OSDMessage(int queue_num, int kind, int value);
 int Practice_Punish(const char *trial, const char **text, const void **steps);
 int Practice_SlotChances(const char *trial, u8 *chance);
+int Practice_TrialGoal(const char *trial, void *goal);
 
 #endif
