@@ -136,6 +136,13 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
   CPU Counter path (`stc_playback_cancelled_cpu`), the Lab's CPU with its
   counter actions and recovery - instead of pressing the real game's buttons
   at nothing. Watches never leave the recording.
+- **E. Phillip's options as the next tier.** A tiered Trial (the goal's flag,
+  with the Trial's slot chances in the version 5 table) plays CPU slot 1,
+  their real game, until it is cleared; from then on each attempt picks one of
+  Phillip's options by his odds (slots 2-6, the real game left out), with
+  Greats of their own - the Ready card's "vs Phillip's options  Great 1 / 5".
+  On Success: Next Trial waits for the last tier. A Trial with slot chances
+  and no tier flag plays them from the start, as version 5 did.
 - **Practice file version 6** (`PracticeTrialGoal` in practice.h): a table of
   what each Trial is, by its name, at 0x84 - the moment's kind for the card,
   the goal, Greats to clear it, the CPU slot of Phillip's line, the DI, the

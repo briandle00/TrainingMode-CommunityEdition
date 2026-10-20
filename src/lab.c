@@ -6225,6 +6225,7 @@ static u8 stc_trial_hmn_met = 0;        // ...and on the human
 static s16 stc_trial_hmn_hit = -1;      // the human's last hit taken (its attack instance)
 static void Trials_HUDBuild(void);
 static void Trials_Copy(char *dst, const char *src, int size);
+static int Trials_Tier2(void);
 
 int Trials_On(void) { return stc_trial_mode != TRIAL_OFF; }
 
@@ -6294,8 +6295,10 @@ static void Trials_EvenChances(void)
 // restore.
 static void Trials_UseChances(void)
 {
+    // a tiered Trial's second tier: Phillip's options only, the real game out
+    int skip_real = Trials_Tier2();
     int sum = 0;
-    for (int i = 0; i < REC_SLOTS; i++)
+    for (int i = skip_real ? 1 : 0; i < REC_SLOTS; i++)
         if (rec_data.cpu_inputs[i]->num != 0)
             sum += stc_trial_chance[i];
     if (sum <= 0)
@@ -6303,7 +6306,7 @@ static void Trials_UseChances(void)
     int left = 100, top = -1;
     for (int i = 0; i < REC_SLOTS; i++) {
         EventOption *o = &LabOptions_SlotChancesCPU[OPTSLOTCHANCE_1 + i];
-        if (rec_data.cpu_inputs[i]->num == 0) {
+        if (rec_data.cpu_inputs[i]->num == 0 || (skip_real && i == 0)) {
             o->val = 0;
             o->disable = 1;
             continue;
@@ -6339,6 +6342,35 @@ static u8 *Trials_Greats(void)
     return &stc_trial_greats[stc_trials_cur >= 0 && stc_trials_cur < TRIAL_SET_MAX ? stc_trials_cur : 0];
 }
 
+// E. Phillip's options as the next tier: a tiered Trial (zekku's flag, with
+// slot chances) is played against their real game (CPU slot 1) until it is
+// cleared, then against Phillip's options (slots 2-6 by his odds, the real
+// game left out), with Greats of its own
+static u8 stc_trial_greats2[TRIAL_SET_MAX];
+static int Trials_Tiered(void)
+{
+    return stc_trial_weighted && stc_trial_has_goal && (stc_trial_goal.flags & TRIAL_GOAL_TIERED);
+}
+static int Trials_Tier2(void)
+{
+    return Trials_Tiered() && *Trials_Greats() >= Trials_Clears();
+}
+static u8 *Trials_Greats2(void)
+{
+    return &stc_trial_greats2[stc_trials_cur >= 0 && stc_trials_cur < TRIAL_SET_MAX ? stc_trials_cur : 0];
+}
+// the attempts pick their CPU slot by zekku's chances: always, or a tiered
+// Trial's second tier
+static int Trials_Weighted(void)
+{
+    return stc_trial_weighted && (!Trials_Tiered() || Trials_Tier2());
+}
+// the Trial done: its (last) tier cleared
+static int Trials_Done(void)
+{
+    return Trials_Tiered() ? *Trials_Greats2() >= Trials_Clears() : *Trials_Greats() >= Trials_Clears();
+}
+
 // the attempt is decided: counted, said big for half a second with a sound,
 // then the moment starts over at Ready (Trials_Think)
 static void Trials_Result(int great, const char *text)
@@ -6350,7 +6382,7 @@ static void Trials_Result(int great, const char *text)
     Trials_Copy(stc_trial_result_text, text, sizeof(stc_trial_result_text));
     if (great) {
         stc_trial_cleared = true;
-        u8 *g = Trials_Greats();
+        u8 *g = Trials_Tier2() ? Trials_Greats2() : Trials_Greats();
         if (*g < 255)
             (*g)++;
         SFX_PlayCommon(1);
@@ -6660,11 +6692,21 @@ static int Trials_ReadyRows(void)
     // the Greats so far, of the clears it takes
     if (stc_trial_target_n > 0) {
         int g = *Trials_Greats(), need = Trials_Clears();
-        if (g >= need)
-            sprintf(r[n].label, "Cleared - Great %d / %d", need, need);
-        else
-            sprintf(r[n].label, "Great %d / %d", g, need);
-        r[n].info[0] = 0;
+        if (Trials_Tier2()) {
+            // E: their real game cleared, Phillip's options now
+            int g2 = *Trials_Greats2();
+            sprintf(r[n].label, "vs Phillip's options");
+            if (g2 >= need)
+                sprintf(r[n].info, "Cleared - Great %d / %d", need, need);
+            else
+                sprintf(r[n].info, "Great %d / %d", g2, need);
+        } else {
+            if (g >= need)
+                sprintf(r[n].label, "Cleared - Great %d / %d", need, need);
+            else
+                sprintf(r[n].label, "Great %d / %d", g, need);
+            r[n].info[0] = 0;
+        }
         n++;
     }
     sprintf(r[n].label, "Move to start");
@@ -6997,7 +7039,7 @@ static void Trials_Begin(void)
     stc_trial_attempting = false;
     // straight to Ready: the slot chances are the attempts' from the start
     stc_trial_ready = stc_trial_mode == TRIAL_TRY && !stc_trial_learning;
-    if (stc_trial_ready && stc_trial_weighted)
+    if (stc_trial_ready && Trials_Weighted())
         Trials_UseChances();
     Record_ChangeMode_Common();
     // loop the moment: restore once the recording(s) playing run out
@@ -7159,8 +7201,14 @@ void Trials_OnRestore(void)
         LabOptions_Record[OPTREC_HMNMODE].val = RECMODE_HMN_OFF;
         // zekku's chances: the CPU's slot is picked for each attempt from now
         // (Record_LoadSavestate rerolls right after this)
-        if (stc_trial_weighted)
+        if (Trials_Weighted())
             Trials_UseChances();
+        Record_ChangeMode_Common();
+    }
+    // E: the real game cleared, Phillip's options from the next attempt on
+    if (stc_trial_mode == TRIAL_TRY && !stc_trial_learning && Trials_Weighted()
+            && !stc_trial_chances_set) {
+        Trials_UseChances();
         Record_ChangeMode_Common();
     }
     // every start of Try It's moment after that is Ready: a watch over, an
@@ -7384,7 +7432,7 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     // Trial, once this one is cleared (On Success: Next Trial)
     if (stc_trial_result != TRIAL_RESULT_NONE) {
         if (++stc_trial_result_timer == TRIAL_RESULT_WAIT) {
-            if (stc_trial_result == TRIAL_RESULT_GREAT && *Trials_Greats() == Trials_Clears()
+            if (stc_trial_result == TRIAL_RESULT_GREAT && Trials_Done()
                     && LabOptions_Trials[OPTTRIAL_ONSUCCESS].val == TRIAL_SUCCESS_NEXT
                     && stc_trials_cur >= 0 && stc_trials_cur + 1 < stc_trials_n)
                 Trials_Go(1);
