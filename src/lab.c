@@ -6763,10 +6763,11 @@ static void Trials_HUDBuild(void)
         sprintf(info, stc_trial_steps_n > 0 ? "%d of %d done" : "%d of %d landed",
                 stc_trial_progress, stc_trial_target_n);
     // a B goal: where it stands, and the goal under it
-    if (stc_trial_has_goal && stc_trial_result == TRIAL_RESULT_NONE
-            && stc_trial_watching == TRIAL_WATCH_NONE && stc_trial_mode == TRIAL_TRY
+    if (stc_trial_has_goal && stc_trial_watching == TRIAL_WATCH_NONE && stc_trial_mode == TRIAL_TRY
             && (Trials_Judged() || stc_trial_goal.goal == TRIAL_GOAL_FREE)) {
-        switch (stc_trial_goal.goal) {
+        if (stc_trial_result != TRIAL_RESULT_NONE)
+            ;                                   // (the result, said above)
+        else switch (stc_trial_goal.goal) {
         case TRIAL_GOAL_HITS: sprintf(info, "%d of %d hits", stc_trial_hits, stc_trial_goal.n); break;
         case TRIAL_GOAL_KILL: sprintf(info, "Take the stock"); break;
         case TRIAL_GOAL_DI: sprintf(info, "DI it away"); break;
@@ -6926,7 +6927,9 @@ static void Trials_DrawCard(void)
         Trials_Copy(line[i], r->label, sizeof(line[i]));
         if (r->info[0]) {
             int k = strlen(line[i]);
-            Trials_Copy(line[i] + k, i == 0 ? " - " : " ", sizeof(line[i]) - k);
+            // "Goal: ...", "D-Down: ..." after a colon; "Trial 2/5 - Punish" else
+            Trials_Copy(line[i] + k, k > 0 && line[i][k - 1] == ':' ? " " : " - ",
+                        sizeof(line[i]) - k);
             k = strlen(line[i]);
             Trials_Copy(line[i] + k, r->info, sizeof(line[i]) - k);
         }
@@ -6963,12 +6966,13 @@ static void Trials_HUD_GX(GOBJ *gobj, int pass)
                                   stc_trial_hud_rows);
     // the result, big in the middle
     if (stc_trial_result != TRIAL_RESULT_NONE) {
-        Rect bg = { -22.f, 1.5f, 44.f, 7.f };
+        // (clear of the panel on the right: x 17 on)
+        Rect bg = { -19.f, 1.5f, 35.f, 7.f };
         GXColor dark = stc_trial_result == TRIAL_RESULT_GREAT
             ? (GXColor){ 10, 60, 20, 190 } : (GXColor){ 70, 10, 10, 190 };
         event_vars->HUD_DrawRects(&bg, &dark, 1);
-        Rect at = { -22.f, 2.5f, 44.f, 5.f };
-        Trials_CardText(TRIAL_RESULT_TEXT, stc_trial_result_text, &at, 0.9f);
+        Rect at = { -19.f, 2.5f, 35.f, 5.f };
+        Trials_CardText(TRIAL_RESULT_TEXT, stc_trial_result_text, &at, 0.72f);
     }
 }
 
