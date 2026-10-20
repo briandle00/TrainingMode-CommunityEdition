@@ -128,6 +128,14 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
     taken, "MISS - no hit to DI".
   - *free* - "Free play - no goal": nothing counted, Ready at the end.
   - *steps* - a punish's steps, as before ("Punish it - WD OoS > grab").
+- **D. A CPU that stops pretending.** With the real game's hit frames from
+  zekku (the goal's `cpu_hits`/`hmn_hits` and its timeline flag), an attempt
+  is checked against them every frame: a hit on either fighter the real game
+  didn't have within 3 frames, or one it had that hasn't come 3 frames after,
+  and the CPU leaves its recording for the rest of the attempt - Recording's
+  CPU Counter path (`stc_playback_cancelled_cpu`), the Lab's CPU with its
+  counter actions and recovery - instead of pressing the real game's buttons
+  at nothing. Watches never leave the recording.
 - **Practice file version 6** (`PracticeTrialGoal` in practice.h): a table of
   what each Trial is, by its name, at 0x84 - the moment's kind for the card,
   the goal, Greats to clear it, the CPU slot of Phillip's line, the DI, the

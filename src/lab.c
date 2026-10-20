@@ -6209,6 +6209,20 @@ static int stc_trial_own = false;       // a move of yours touched them (or you 
 static int stc_trial_di = 0;            // 0 no hit taken yet, 1 in its hitlag, 2 judged
 static float stc_trial_di_x = 0, stc_trial_di_y = 0; // the stick on its last hitlag frame
 static s16 stc_trial_hmn_lasthit = -1;
+
+// D. A CPU that stops pretending: the CPU plays the opponent's real inputs
+// until the attempt goes another way than the real game - a hit on either of
+// them the real game didn't have (3 frames either side), or one it had that
+// didn't come - and from then on it is the Lab's CPU (its counter actions
+// after hitstun, Recording's CPU Counter path), not the real game's buttons
+// pressed at nothing. zekku sends the real game's hit frames from the
+// savestate (PracticeTrialGoal.cpu_hits/hmn_hits, the timeline flag).
+#define TRIAL_GOAL_TIMELINE 0x04
+#define TRIAL_HIT_SLACK 3
+static int stc_trial_departed = false;
+static u8 stc_trial_cpu_met = 0;        // the real game's hits on the CPU seen so far, a bit each
+static u8 stc_trial_hmn_met = 0;        // ...and on the human
+static s16 stc_trial_hmn_hit = -1;      // the human's last hit taken (its attack instance)
 static void Trials_HUDBuild(void);
 static void Trials_Copy(char *dst, const char *src, int size);
 
@@ -6477,6 +6491,47 @@ static void Trials_TimeUp(void)
         return;
     }
     Record_LoadSavestate(rec_state);    // nothing to judge: Ready again
+}
+
+// one side's hits this frame against the real game's (`real`, frames from the
+// savestate, 0xFFFF none): a hit now not near any of them, or one of them
+// passed with no hit near it, is the attempt going its own way
+static int Trials_Off(const u16 *real, u8 *met, int t, int hit)
+{
+    int off = false, matched = !hit;
+    for (int i = 0; i < 8; i++) {
+        if (real[i] == 0xFFFF)
+            continue;
+        int d = t - (int)real[i];
+        if (hit && !(*met & (1 << i)) && d >= -TRIAL_HIT_SLACK && d <= TRIAL_HIT_SLACK) {
+            *met |= 1 << i;
+            matched = true;
+        }
+        if (!(*met & (1 << i)) && d > TRIAL_HIT_SLACK)
+            off = true;
+    }
+    return off || !matched;
+}
+
+// the attempt against the real game's timeline, every frame: once it departs,
+// the CPU is the Lab's
+static void Trials_Departure(GOBJ *hmn, FighterData *hmn_data, int cpu_hit)
+{
+    if (stc_trial_departed || !stc_trial_has_goal || !(stc_trial_goal.flags & TRIAL_GOAL_TIMELINE)
+            || !stc_trial_attempting || stc_trial_watching != TRIAL_WATCH_NONE)
+        return;
+    int hmn_hit = false;
+    if (IsHitlagVictim(hmn) && hmn_data->dmg.atk_instance_hurtby != stc_trial_hmn_hit) {
+        stc_trial_hmn_hit = hmn_data->dmg.atk_instance_hurtby;
+        hmn_hit = true;
+    }
+    int t = Record_GetCurrFrame();
+    int off = Trials_Off(stc_trial_goal.cpu_hits, &stc_trial_cpu_met, t, cpu_hit);
+    off |= Trials_Off(stc_trial_goal.hmn_hits, &stc_trial_hmn_met, t, hmn_hit);
+    if (off) {
+        stc_trial_departed = true;
+        stc_playback_cancelled_cpu = true;      // Record's path: the Lab's CPU from here
+    }
 }
 
 // the frame the attempt is judged up to: zekku's, or the recording's end
@@ -7081,6 +7136,9 @@ void Trials_OnRestore(void)
     stc_trial_own = false;
     stc_trial_di = 0;
     stc_trial_hmn_lasthit = -1;
+    stc_trial_departed = false;
+    stc_trial_cpu_met = stc_trial_hmn_met = 0;
+    stc_trial_hmn_hit = -1;
     // the demo's loop counts only when it played through by itself
     ran = ran && !stc_trial_cut;
     if ((stc_trial_mode == TRIAL_DEMO || stc_trial_learning) && ran) {
@@ -7388,6 +7446,8 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
         landed = true;
     stc_trial_grabbed = grabbed;
     int hit_any = landed;
+    if (stc_trial_mode == TRIAL_TRY)
+        Trials_Departure(hmn, hmn_data, hit_any);
     // what the move the moment started in lands is the real game's
     if (inherited)
         landed = false;
