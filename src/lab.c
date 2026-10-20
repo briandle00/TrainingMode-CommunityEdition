@@ -6185,6 +6185,21 @@ static int stc_trial_attempting = false; // this loop is an attempt of yours
 static int stc_trial_cpu_slot_val = 1;  // CPU Record Slot during attempts (0: Random, by the chances)
 static int stc_trial_takeover = -1;     // Playback Takeover as it was before a watch; -1 none kept
 
+// C. A result you can read: "GREAT! Stock taken" / "MISS - they got back", big
+// in the middle for half a second with a sound, then Ready. Five Greats (or
+// the clears zekku asks) clear a Trial: "Great 2 / 5" on the Ready card.
+#define TRIAL_RESULT_NONE 0
+#define TRIAL_RESULT_GREAT 1
+#define TRIAL_RESULT_MISS 2
+#define TRIAL_RESULT_WAIT 30            // frames the result stays up
+#define TRIAL_CLEARS 5
+static int stc_trial_result = TRIAL_RESULT_NONE;
+static char stc_trial_result_text[TRIAL_HUD_TEXT];
+static int stc_trial_result_timer = 0;
+static u8 stc_trial_greats[TRIAL_SET_MAX]; // this sitting's Greats, a Trial
+static void Trials_HUDBuild(void);
+static void Trials_Copy(char *dst, const char *src, int size);
+
 int Trials_On(void) { return stc_trial_mode != TRIAL_OFF; }
 
 // Phillip's line: the human's recording slot 2 (his run of the moment) with
@@ -6286,6 +6301,49 @@ static void Trials_Attempt(int passed)
 {
     event_vars->Practice_Detail(stc_trial_progress, stc_trial_target_n, Record_GetSlot(1) + 1);
     event_vars->Practice_Attempt(passed, stc_trial_progress, stc_trial_target_n);
+}
+
+static int Trials_Clears(void)
+{
+    return stc_trial_has_goal && stc_trial_goal.clears ? stc_trial_goal.clears : TRIAL_CLEARS;
+}
+
+static u8 *Trials_Greats(void)
+{
+    return &stc_trial_greats[stc_trials_cur >= 0 && stc_trials_cur < TRIAL_SET_MAX ? stc_trials_cur : 0];
+}
+
+// the attempt is decided: counted, said big for half a second with a sound,
+// then the moment starts over at Ready (Trials_Think)
+static void Trials_Result(int great, const char *text)
+{
+    if (stc_trial_result != TRIAL_RESULT_NONE || !stc_trial_attempting)
+        return;
+    stc_trial_result = great ? TRIAL_RESULT_GREAT : TRIAL_RESULT_MISS;
+    stc_trial_result_timer = 0;
+    Trials_Copy(stc_trial_result_text, text, sizeof(stc_trial_result_text));
+    if (great) {
+        stc_trial_cleared = true;
+        u8 *g = Trials_Greats();
+        if (*g < 255)
+            (*g)++;
+        SFX_PlayCommon(1);
+    } else {
+        SFX_PlayCommon(3);
+    }
+    Trials_Attempt(great);
+    // a result is never lost to Dolphin closing: written now, while it is up
+    event_vars->Practice_Save();
+    Trials_HUDBuild();
+}
+
+// the frame the attempt is judged up to: zekku's, or the recording's end
+static int Trials_EndFrame(void)
+{
+    if (stc_trial_has_goal && stc_trial_goal.end > 0)
+        return stc_trial_goal.end;
+    RecInputData *in = rec_data.cpu_inputs[Record_GetSlot(1)];
+    return in->num > 0 ? in->num : 300;
 }
 
 void Trials_OnMemcardLoad(int slot, int file_no)
@@ -6390,6 +6448,16 @@ static int Trials_ReadyRows(void)
         Trials_Copy(r[n].info, goal, TRIAL_HUD_TEXT);
         n++;
     }
+    // the Greats so far, of the clears it takes
+    if (stc_trial_target_n > 0) {
+        int g = *Trials_Greats(), need = Trials_Clears();
+        if (g >= need)
+            sprintf(r[n].label, "Cleared - Great %d / %d", need, need);
+        else
+            sprintf(r[n].label, "Great %d / %d", g, need);
+        r[n].info[0] = 0;
+        n++;
+    }
     sprintf(r[n].label, "Move to start");
     r[n].info[0] = 0;
     n++;
@@ -6421,7 +6489,9 @@ static void Trials_HUDBuild(void)
         sprintf(label, "Trial %d/%d", stc_trials_cur + 1, stc_trials_n);
     else
         sprintf(label, "Trial");
-    if (stc_trial_watching == TRIAL_WATCH_REAL)
+    if (stc_trial_result != TRIAL_RESULT_NONE)
+        Trials_Copy(info, stc_trial_result_text, TRIAL_HUD_TEXT);
+    else if (stc_trial_watching == TRIAL_WATCH_REAL)
         sprintf(info, "Watching your game");
     else if (stc_trial_watching == TRIAL_WATCH_PHILLIP)
         sprintf(info, "Watching Phillip's line");
@@ -6553,6 +6623,15 @@ static void Trials_HUD_GX(GOBJ *gobj, int pass)
     }
     event_vars->HUD_DrawInfoPanel(stc_trial_hud_labelp, stc_trial_hud_infop,
                                   stc_trial_hud_rows);
+    // the result, big in the middle
+    if (stc_trial_result != TRIAL_RESULT_NONE) {
+        Rect bg = { -22.f, 1.5f, 44.f, 7.f };
+        GXColor dark = stc_trial_result == TRIAL_RESULT_GREAT
+            ? (GXColor){ 10, 60, 20, 190 } : (GXColor){ 70, 10, 10, 190 };
+        event_vars->HUD_DrawRects(&bg, &dark, 1);
+        Rect at = { -22.f, 2.5f, 44.f, 5.f };
+        event_vars->HUD_DrawText(stc_trial_result_text, &at, 1.1f);
+    }
 }
 
 static void Trials_HUDShow(int on)
@@ -6742,6 +6821,16 @@ static void Trials_Go(int delta)
 void Trials_Next(GOBJ *menu_gobj) { Trials_Go(1); }
 void Trials_Prev(GOBJ *menu_gobj) { Trials_Go(-1); }
 
+// an attempt of yours from Ready: the Trial judges its end itself (the
+// result stays up before the moment starts over), so no auto restore
+static void Trials_AttemptStart(void)
+{
+    stc_trial_ready = false;
+    stc_trial_attempting = true;
+    LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_NONE;
+    Trials_HUDBuild();
+}
+
 // Ready, from the Lab's pause check (Update_CheckPause), which runs every
 // frame paused or not: whether to change the pause (1) or not (0), or -1 when
 // Trials has nothing to say. Ready holds the game paused on the moment's first
@@ -6761,9 +6850,7 @@ int Trials_PauseCheck(int paused, HSD_Pad *pad)
     if (!paused) {
         // the moment has just started over: hold it, unless you're already moving
         if (input) {
-            stc_trial_ready = false;
-            stc_trial_attempting = true;
-            Trials_HUDBuild();
+            Trials_AttemptStart();
             return 0;
         }
         return 1;
@@ -6783,9 +6870,7 @@ int Trials_PauseCheck(int paused, HSD_Pad *pad)
         return 0;
     }
     if (input) {
-        stc_trial_ready = false;
-        stc_trial_attempting = true;
-        Trials_HUDBuild();
+        Trials_AttemptStart();
         return 1;
     }
     return 0;
@@ -6811,9 +6896,12 @@ void Trials_OnRestore(void)
     // reset the game timer by now, so count the frames ourselves.)
     int ran = stc_trial_frames > 30;
     // an attempt of yours that ended without the clear (a clear has counted itself)
+    // (one cut off before its result: Restart, the other Trials)
     if (stc_trial_mode == TRIAL_TRY && !stc_trial_learning && stc_trial_target_n > 0 && ran
-            && stc_trial_attempting && !stc_trial_cleared)
+            && stc_trial_attempting && stc_trial_result == TRIAL_RESULT_NONE)
         Trials_Attempt(false);
+    stc_trial_result = TRIAL_RESULT_NONE;
+    stc_trial_result_timer = 0;
     // the demo's loop counts only when it played through by itself
     ran = ran && !stc_trial_cut;
     if ((stc_trial_mode == TRIAL_DEMO || stc_trial_learning) && ran) {
@@ -6844,6 +6932,8 @@ void Trials_OnRestore(void)
         Trials_WatchEnd();
         stc_trial_ready = true;
         stc_trial_attempting = false;
+        // a watch from Ready ends where its recordings do
+        LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_PLAYBACK_END;
     } else {
         stc_trial_ready = false;
     }
@@ -6993,13 +7083,8 @@ static int Trials_NextStep(int at)
 static void Trials_Tick(void)
 {
     stc_trial_progress++;
-    if (stc_trial_progress == stc_trial_target_n) {
-        stc_trial_cleared = true;
-        SFX_PlayCommon(1);
-        // a pass is never lost to Dolphin closing: written now, while CLEAR is up
-        Trials_Attempt(true);
-        event_vars->Practice_Save();
-    }
+    if (stc_trial_progress == stc_trial_target_n)
+        Trials_Result(true, stc_trial_steps_n > 0 ? "GREAT! Punished" : "GREAT! All moves landed");
     Trials_HUDBuild();
 }
 
@@ -7058,10 +7143,12 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
         }
     }
 
-    // cleared: a moment to see it, then again or on to the next one
-    if (stc_trial_cleared) {
-        if (++stc_trial_clear_timer == TRIAL_CLEAR_WAIT) {
-            if (LabOptions_Trials[OPTTRIAL_ONSUCCESS].val == TRIAL_SUCCESS_NEXT
+    // the result up: half a second to see it, then Ready again - or the next
+    // Trial, once this one is cleared (On Success: Next Trial)
+    if (stc_trial_result != TRIAL_RESULT_NONE) {
+        if (++stc_trial_result_timer == TRIAL_RESULT_WAIT) {
+            if (stc_trial_result == TRIAL_RESULT_GREAT && *Trials_Greats() == Trials_Clears()
+                    && LabOptions_Trials[OPTTRIAL_ONSUCCESS].val == TRIAL_SUCCESS_NEXT
                     && stc_trials_cur >= 0 && stc_trials_cur + 1 < stc_trials_n)
                 Trials_Go(1);
             else
@@ -7073,6 +7160,21 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     // Ready: frozen at the start until you move (Trials_PauseCheck)
     if (stc_trial_ready)
         return;
+
+    // an attempt that has run its time: a miss, said as what it got to - or,
+    // with nothing to judge, just Ready again
+    if (stc_trial_mode == TRIAL_TRY && stc_trial_attempting && !stc_trial_learning
+            && Record_GetCurrFrame() >= Trials_EndFrame()) {
+        if (stc_trial_target_n > 0) {
+            char miss[TRIAL_HUD_TEXT];
+            sprintf(miss, stc_trial_steps_n > 0 ? "MISS - %d of %d steps" : "MISS - %d of %d hits",
+                    stc_trial_progress, stc_trial_target_n);
+            Trials_Result(false, miss);
+        } else {
+            Record_LoadSavestate(rec_state);
+        }
+        return;
+    }
 
     // the kill ends the list: what the demo did after it is not this trial
     int cpu_state = cpu_data->state_id;

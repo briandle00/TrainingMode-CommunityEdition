@@ -98,6 +98,17 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
   menu's) judges nothing and says "watch the demo" all along, never "0 of 2
   landed". A Trial whose checklist is the demo's (zekku names no goal for
   it) plays the demo once first, as Try It did, then holds at Ready.
+- **C. A result you can read.** An attempt ends in words, big in the middle of
+  the screen on a green or red band for half a second with a sound, the
+  panel's top line saying the same, then Ready: "GREAT! Punished" (a punish's
+  steps all done), "GREAT! All moves landed" (the demo's), "MISS - 2 of 3
+  steps", "MISS - 2 of 3 hits". The Trial judges the end itself (the
+  attempt's time is the CPU recording's, or zekku's end frame; no auto
+  restore during an attempt), counts the attempt then and saves at once. The
+  Ready card keeps "Great 2 / 5", five Greats (or zekku's clears) clear it -
+  "Cleared - Great 5 / 5" - and On Success: Next Trial moves on once it is
+  cleared (it was after every pass). A Trial with nothing to judge just
+  starts over at Ready.
 - **Practice file version 6** (`PracticeTrialGoal` in practice.h): a table of
   what each Trial is, by its name, at 0x84 - the moment's kind for the card,
   the goal, Greats to clear it, the CPU slot of Phillip's line, the DI, the
