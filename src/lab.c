@@ -6858,6 +6858,58 @@ rows_done:
 // "D-Down: Watch your game"...), the first line larger.
 #define TRIAL_CARD_LINE 3.4f
 #define TRIAL_CARD_W 34.f
+// The card's and the result's text are texts of their own on the HUD's
+// canvas: the HUD's shared ones fit their text into a fixed width
+// (use_aspect), which squeezed every line longer than a word or two.
+#define TRIAL_CARD_TEXTS (TRIAL_HUD_ROWS + 3)
+#define TRIAL_RESULT_TEXT (TRIAL_CARD_TEXTS - 1)
+static Text *stc_trial_card[TRIAL_CARD_TEXTS];
+static int stc_trial_card_used = 0;     // drawn this frame (the rest hidden)
+
+static void Trials_CardText(int i, const char *s, Rect *at, float size)
+{
+    HUDCamData *hud = event_vars->hudcam_gobj->userdata;
+    Text *t = stc_trial_card[i];
+    if (t == NULL) {
+        t = Text_CreateText(2, hud->canvas);
+        t->kerning = 1;
+        t->align = 1;
+        t->use_aspect = 0;
+        t->viewport_scale.X = 0.1f;
+        t->viewport_scale.Y = 0.1f;
+        Text_AddSubtext(t, 0, 0, "");       // its shadow
+        Text_AddSubtext(t, 0, 0, "");
+        stc_trial_card[i] = t;
+    }
+    GXColor black = { 0, 0, 0, 255 }, white = { 255, 255, 255, 255 };
+    Text_SetColor(t, 0, &black);
+    Text_SetColor(t, 1, &white);
+    float x = at->x * 10.f + at->w * 5.f;
+    float y = at->y * -10.f + at->h * -5.f - 25.f;
+    Text_SetText(t, 0, s);
+    Text_SetText(t, 1, s);
+    Text_SetScale(t, 0, size, size);
+    Text_SetScale(t, 1, size, size);
+    Text_SetPosition(t, 0, x + 1.5f, y + 1.5f);
+    Text_SetPosition(t, 1, x, y);
+    t->hidden = hud->hide;
+}
+
+// the texts not drawn this frame hidden; `gone`: all of them freed
+static void Trials_CardRest(int from, int gone)
+{
+    for (int i = from; i < TRIAL_CARD_TEXTS; i++) {
+        if (stc_trial_card[i] == NULL)
+            continue;
+        if (gone) {
+            Text_Destroy(stc_trial_card[i]);
+            stc_trial_card[i] = NULL;
+        } else {
+            stc_trial_card[i]->hidden = true;
+        }
+    }
+}
+
 static void Trials_DrawCard(void)
 {
     static char line[TRIAL_HUD_ROWS + 2][2 * TRIAL_HUD_TEXT + 4];
@@ -6877,21 +6929,29 @@ static void Trials_DrawCard(void)
     Rect bg = { -TRIAL_CARD_W / 2, top - h, TRIAL_CARD_W, h };
     GXColor dark = { 0, 0, 0, 170 };
     event_vars->HUD_DrawRects(&bg, &dark, 1);
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < n && i < TRIAL_RESULT_TEXT; i++) {
         Rect at = { -TRIAL_CARD_W / 2, top - 1.f - TRIAL_CARD_LINE * (i + 1), TRIAL_CARD_W,
                     TRIAL_CARD_LINE };
-        event_vars->HUD_DrawText(line[i], &at, i == 0 ? 0.62f : 0.52f);
+        Trials_CardText(i, line[i], &at, i == 0 ? 0.62f : 0.52f);
     }
+    stc_trial_card_used = n < TRIAL_RESULT_TEXT ? n : TRIAL_RESULT_TEXT;
 }
 
 static void Trials_HUD_GX(GOBJ *gobj, int pass)
 {
-    if (pass != 2 || stc_trial_mode == TRIAL_OFF || stc_trial_hud_rows <= 0)
-        return;
-    if (stc_trial_mode == TRIAL_TRY && stc_trial_ready) {
-        Trials_DrawCard();
+    if (pass != 2 || stc_trial_mode == TRIAL_OFF || stc_trial_hud_rows <= 0) {
+        if (pass == 2)
+            Trials_CardRest(0, false);
         return;
     }
+    if (stc_trial_mode == TRIAL_TRY && stc_trial_ready) {
+        Trials_DrawCard();
+        Trials_CardRest(stc_trial_card_used, false);
+        if (stc_trial_card[TRIAL_RESULT_TEXT] != NULL)
+            stc_trial_card[TRIAL_RESULT_TEXT]->hidden = true;
+        return;
+    }
+    Trials_CardRest(0, false);
     event_vars->HUD_DrawInfoPanel(stc_trial_hud_labelp, stc_trial_hud_infop,
                                   stc_trial_hud_rows);
     // the result, big in the middle
@@ -6901,7 +6961,7 @@ static void Trials_HUD_GX(GOBJ *gobj, int pass)
             ? (GXColor){ 10, 60, 20, 190 } : (GXColor){ 70, 10, 10, 190 };
         event_vars->HUD_DrawRects(&bg, &dark, 1);
         Rect at = { -22.f, 2.5f, 44.f, 5.f };
-        event_vars->HUD_DrawText(stc_trial_result_text, &at, 1.1f);
+        Trials_CardText(TRIAL_RESULT_TEXT, stc_trial_result_text, &at, 0.9f);
     }
 }
 
@@ -6914,6 +6974,7 @@ static void Trials_HUDShow(int on)
         GObj_Destroy(stc_trial_hud);
         stc_trial_hud = NULL;
         stc_trial_hud_rows = 0;
+        Trials_CardRest(0, true);
     }
 }
 
