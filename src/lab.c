@@ -3764,6 +3764,9 @@ int Update_CheckPause()
     int controller = Fighter_GetControllerPort(stc_hmn_controller);
     HSD_Pad *pad = PadGetMaster(controller);
 
+    // (every frame, paused or not: before this frame is drawn)
+    Trials_SideArrows();
+
     // if event menu not showing, develop mode + pause input, toggle frame advance
     if ((Pause_CheckStatus(1) != 2) && (*stc_dblevel >= 3) && (pad->down & HSD_BUTTON_START))
     {
@@ -6251,6 +6254,29 @@ int Trials_On(void) { return stc_trial_mode != TRIAL_OFF; }
 // the Ready card is up: the Lab's HUD that would draw over it (Recording's
 // playback bar and its arrow, the input display's controllers) stays hidden
 int Trials_CardUp(void) { return stc_trial_mode == TRIAL_TRY && stc_trial_ready; }
+
+// The game's offscreen side arrows (if_2FD9.c: four HUD models from IfAll's
+// Stc_rarwmdls, one per port, that point at a fighter past the screen's left
+// or right edge). Their proc, HUD_OffscreenThink (0x802FDA78), is what puts
+// an unused one away (Z 10000) each frame; until it has run once they sit at
+// their model's origin, the middle of the HUD. Ready holds the game paused
+// from the match's first frame, so it never has: all four were drawn as one
+// white arrow in the middle of the card. The game's own pause hides them by
+// the flag their draw (0x802FDA4C) checks (ifAll_802F3394 -> 0x802FD910);
+// the Ready card does the same while it is up, every frame, since a new
+// match's HUD clears the flag.
+static int *stc_side_arrows_hidden = (int *)0x804D6D90;
+void Trials_SideArrows(void)
+{
+    static int hid = false;
+    if (Trials_CardUp()) {
+        *stc_side_arrows_hidden = 1;
+        hid = true;
+    } else if (hid) {
+        *stc_side_arrows_hidden = 0;
+        hid = false;
+    }
+}
 
 // Phillip's line: the human's recording slot 2 (his run of the moment) with
 // the CPU slot zekku names for it
