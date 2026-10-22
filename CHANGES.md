@@ -1067,16 +1067,11 @@ direction outright.
 
 `opening.bnr` carries the name, maker and description shown alongside the game.
 Those now read zekku.gg (the short name), TM Community Edition v1.4 - zekku.gg
-Edition (the long one), and UnclePunch, Aitch, SNEAKY_URKEL.
+Edition (the long one), and UnclePunch and Aitch.
 
 The credits inside the banner picture are pixels in a 96x32 texture rather than
-text, so they were redrawn: the two line "UnclePunch and Aitch" is now three
-lines reading UNCLEPUNCH, AITCH, SNEAKY_URKEL.
-
-The band is only 48x16 with the border and the MODE lettering around it, which
-leaves room for a 3x4 pixel font - four rows rather than five, so there is a
-blank row between lines to keep them apart. `banner.png` is the texture decoded,
-if it wants redoing.
+text: they are upstream's two lines, "UnclePunch and Aitch". `banner.png` is the
+texture decoded.
 
 ## Building
 
