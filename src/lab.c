@@ -6170,8 +6170,10 @@ static int stc_trial_chances_set = false; // the Lab's CPU slot chances are ours
 #define TRIAL_GOAL_HITS 3
 #define TRIAL_GOAL_KILL 4
 #define TRIAL_GOAL_DI 5
+#define TRIAL_GOAL_ESCAPE 6
 #define TRIAL_GOAL_TIERED 0x01
 #define TRIAL_GOAL_PUNISH 0x02
+#define TRIAL_GOAL_LOST 0x08
 typedef struct TrialGoal
 {
     char trial[32];
@@ -6186,7 +6188,7 @@ typedef struct TrialGoal
     u16 cpu_hits[8];
     u16 hmn_hits[8];
     u16 end;
-    u8 pad[2];
+    u16 lead;           // frames of your own real game before you take over (0: none)
 } TrialGoal;            // PracticeTrialGoal, 0x60
 static TrialGoal stc_trial_goal;
 static int stc_trial_has_goal = false;
@@ -6232,6 +6234,22 @@ static int stc_trial_own = false;       // a move of yours touched them (or you 
 static int stc_trial_di = 0;            // 0 no hit taken yet, 1 in its hitlag, 2 judged
 static float stc_trial_di_x = 0, stc_trial_di_y = 0; // the stick on its last hitlag frame
 static s16 stc_trial_hmn_lasthit = -1;
+
+// G. A punish on you, judged on how it went for you (zekku's goal ESCAPE,
+// the owner's rule of 2026-11-17: a Trial passes on what happened to you,
+// never on one prescribed input). It starts `lead` frames before the
+// opening hit with your own real game playing - you see it coming - and
+// you take over on the hit's first hitlag frame, where DI, SDI and ASDI
+// are all still yours. GREAT: a hit of yours lands; or the punish on you is
+// over (you in control 46 frames, Slippi's rule) or its time is up with you
+// alive and under `n` percent taken (zekku sends the real game's damage
+// less a clear margin), or alive at all where the real game lost the stock
+// (the LOST flag). MISS: the stock lost, or as much damage as the real game.
+static float stc_trial_p0 = -1;         // your percent when you took over
+static int stc_trial_hreset = 0;        // the punish on you's reset counter, as slippi-js's
+static int stc_trial_hit_taken = false; // a hit has landed on you since you took over
+static int stc_trial_handed = false;    // the lead-in is over: the controller is yours
+static int stc_trial_lead_takeover = -1; // Playback Takeover as it was before a lead-in; -1 none kept
 
 // D. A CPU that stops pretending: the CPU plays the opponent's real inputs
 // until the attempt goes another way than the real game - a hit on either of
@@ -6461,7 +6479,36 @@ static int Trials_Judged(void)
     if (!stc_trial_has_goal)
         return false;
     int g = stc_trial_goal.goal;
-    return g == TRIAL_GOAL_HITS || g == TRIAL_GOAL_KILL || g == TRIAL_GOAL_DI;
+    return g == TRIAL_GOAL_HITS || g == TRIAL_GOAL_KILL || g == TRIAL_GOAL_DI
+        || g == TRIAL_GOAL_ESCAPE;
+}
+
+// G: frames of your own real game before you take over (0: none)
+static int Trials_Lead(void)
+{
+    return stc_trial_has_goal && stc_trial_goal.goal == TRIAL_GOAL_ESCAPE ? stc_trial_goal.lead : 0;
+}
+
+// G: the punish on you is over, or its time is up, with you alive: how it went
+static void Trials_EscapeVerdict(FighterData *hmn_data, int over)
+{
+    char say[TRIAL_HUD_TEXT];
+    int taken = stc_trial_p0 < 0 ? 0 : (int)(hmn_data->dmg.percent - stc_trial_p0 + 0.5f);
+    if (taken < 0)
+        taken = 0;
+    if (taken > 999)
+        taken = 999;
+    if (!stc_trial_hit_taken) {
+        Trials_Result(true, "GREAT! Not hit");
+    } else if (stc_trial_goal.flags & TRIAL_GOAL_LOST) {
+        Trials_Result(true, over ? "GREAT! Got out alive" : "GREAT! Survived");
+    } else if (taken < stc_trial_goal.n) {
+        sprintf(say, "GREAT! Took only %d%%", taken);
+        Trials_Result(true, say);
+    } else {
+        sprintf(say, "MISS - took %d%% (need <%d%%)", taken, stc_trial_goal.n);
+        Trials_Result(false, say);
+    }
 }
 
 // slippi-js's predicates (common.ts; zekku's conversions.py), on an action state
@@ -6554,14 +6601,49 @@ static void Trials_Judge(FighterData *hmn_data, GOBJ *hmn, FighterData *cpu_data
         }
         break;
     }
+    case TRIAL_GOAL_ESCAPE: {
+        // judged from the frame you take over: the lead-in is your real game's
+        if (!stc_trial_handed)
+            break;
+        int hs = hmn_data->state_id;
+        if (stc_trial_p0 < 0)
+            stc_trial_p0 = hmn_data->dmg.percent;
+        if (IsHitlagVictim(hmn) || Trials_Stunned(hs))
+            stc_trial_hit_taken = true;
+        if (ASID_DEADDOWN <= hs && hs <= ASID_DEADUPFALLHITCAMERAICE) {
+            Trials_Result(false, "MISS - lost the stock");
+            break;
+        }
+        if (own) {
+            Trials_Result(true, "GREAT! Hit back");
+            break;
+        }
+        // the punish on you, by Slippi's rule: over once you've been in control 46 frames
+        if (!stc_trial_hit_taken)
+            break;
+        if (Trials_Stunned(hs))
+            stc_trial_hreset = 0;
+        else if (stc_trial_hreset == 0 && Trials_InControl(hs))
+            stc_trial_hreset = 1;
+        else if (stc_trial_hreset > 0)
+            stc_trial_hreset++;
+        if (stc_trial_hreset > TRIAL_PUNISH_RESET)
+            Trials_EscapeVerdict(hmn_data, true);
+        break;
+    }
     }
 }
 
 // an attempt's time is up with no result yet: a miss, said as what it got to
-static void Trials_TimeUp(void)
+static void Trials_TimeUp(FighterData *hmn_data)
 {
     char say[TRIAL_HUD_TEXT];
     if (Trials_Judged()) {
+        if (stc_trial_goal.goal == TRIAL_GOAL_ESCAPE) {
+            // the real punish's end and a little after: alive, so how much it cost
+            Trials_EscapeVerdict(hmn_data, false);
+            return;
+        }
         switch (stc_trial_goal.goal) {
         case TRIAL_GOAL_HITS:
             sprintf(say, "MISS - %d of %d hits", stc_trial_hits, stc_trial_goal.n);
@@ -6722,7 +6804,23 @@ static void Trials_GoalText(char *out, int size)
     case TRIAL_GOAL_HITS: sprintf(out, "Keep it going - %d hits", stc_trial_goal.n); break;
     case TRIAL_GOAL_KILL: sprintf(out, "Take the stock"); break;
     case TRIAL_GOAL_DI: sprintf(out, "DI it away"); break;
+    case TRIAL_GOAL_ESCAPE:
+        if (stc_trial_goal.flags & TRIAL_GOAL_LOST)
+            sprintf(out, "Survive it");
+        else
+            sprintf(out, "Take less than %d%%", stc_trial_goal.n);
+        break;
     }
+}
+
+// G: what Phillip did most, as a hint (never the goal): the DI zekku sends
+static const char *Trials_DIWord(int di)
+{
+    if (di < 0)
+        return NULL;
+    static const char *dirs[8] = {"right", "up-right", "up", "up-left", "left", "down-left",
+                                  "down", "down-right"};
+    return dirs[((di + 22) % 360) / 45];
 }
 
 // The Ready screen's lines, as rows of the panel (label, info), in
@@ -6747,6 +6845,13 @@ static int Trials_ReadyRows(void)
     } else if (stc_trial_has_goal && stc_trial_goal.goal == TRIAL_GOAL_FREE) {
         sprintf(r[n].label, "Free play - no goal");
         r[n].info[0] = 0;
+        n++;
+    }
+    // G: Phillip's DI as a hint, labeled as his (the goal is the outcome)
+    if (stc_trial_has_goal && stc_trial_goal.goal == TRIAL_GOAL_ESCAPE
+            && Trials_DIWord(stc_trial_goal.di) != NULL) {
+        sprintf(r[n].label, "Phillip:");
+        sprintf(r[n].info, "DI %s", Trials_DIWord(stc_trial_goal.di));
         n++;
     }
     // the Greats so far, of the clears it takes
@@ -6824,6 +6929,7 @@ static void Trials_HUDBuild(void)
         case TRIAL_GOAL_HITS: sprintf(info, "%d of %d hits", stc_trial_hits, stc_trial_goal.n); break;
         case TRIAL_GOAL_KILL: sprintf(info, "Take the stock"); break;
         case TRIAL_GOAL_DI: sprintf(info, "DI it away"); break;
+        case TRIAL_GOAL_ESCAPE: sprintf(info, stc_trial_handed ? "Get out" : "Here it comes"); break;
         default: sprintf(info, "Free play"); break;
         }
         n++;
@@ -7227,7 +7333,33 @@ static void Trials_AttemptStart(void)
     stc_trial_ready = false;
     stc_trial_attempting = true;
     LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_NONE;
+    // G: a lead-in plays your own real game, nothing taking it over, until
+    // the opening hit (Trials_Think hands the controller over)
+    stc_trial_handed = false;
+    if (Trials_Lead() > 0) {
+        if (stc_trial_lead_takeover < 0)
+            stc_trial_lead_takeover = LabOptions_Record[OPTREC_TAKEOVER].val;
+        LabOptions_Record[OPTREC_TAKEOVER].val = TAKEOVER_NONE;
+        LabOptions_Record[OPTREC_HMNMODE].val = RECMODE_HMN_PLAYBACK;
+        LabOptions_Record[OPTREC_HMNSLOT].val = 1;
+        stc_playback_cancelled_hmn = false;
+        Record_ChangeMode_Common();
+    }
     Trials_HUDBuild();
+}
+
+// G: a lead-in's playback over (the attempt ended): the attempts' own back
+static void Trials_LeadEnd(void)
+{
+    if (stc_trial_lead_takeover < 0)
+        return;
+    LabOptions_Record[OPTREC_TAKEOVER].val = stc_trial_lead_takeover;
+    stc_trial_lead_takeover = -1;
+    if (stc_trial_watching == TRIAL_WATCH_NONE) {
+        LabOptions_Record[OPTREC_HMNMODE].val = RECMODE_HMN_OFF;
+        LabOptions_Record[OPTREC_HMNSLOT].val = 1;
+        Record_ChangeMode_Common();
+    }
 }
 
 // Ready, from the Lab's pause check (Update_CheckPause), which runs every
@@ -7309,6 +7441,11 @@ void Trials_OnRestore(void)
     stc_trial_departed = false;
     stc_trial_cpu_met = stc_trial_hmn_met = 0;
     stc_trial_hmn_hit = -1;
+    stc_trial_p0 = -1;
+    stc_trial_hreset = 0;
+    stc_trial_hit_taken = false;
+    stc_trial_handed = false;
+    Trials_LeadEnd();
     // the demo's loop counts only when it played through by itself
     ran = ran && !stc_trial_cut;
     if ((stc_trial_mode == TRIAL_DEMO || stc_trial_learning) && ran) {
@@ -7578,8 +7715,18 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     // with nothing to judge, just Ready again
     if (stc_trial_mode == TRIAL_TRY && stc_trial_attempting && !stc_trial_learning
             && Record_GetCurrFrame() >= Trials_EndFrame()) {
-        Trials_TimeUp();
+        Trials_TimeUp(hmn_data);
         return;
+    }
+
+    // G: the lead-in over, the controller is yours (Record's takeover path)
+    if (stc_trial_mode == TRIAL_TRY && stc_trial_attempting && !stc_trial_handed
+            && stc_trial_watching == TRIAL_WATCH_NONE && Record_GetCurrFrame() >= Trials_Lead()) {
+        stc_trial_handed = true;
+        if (Trials_Lead() > 0) {
+            stc_playback_cancelled_hmn = true;
+            Trials_HUDBuild();
+        }
     }
 
     // the kill ends the list: what the demo did after it is not this trial

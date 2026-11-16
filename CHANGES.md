@@ -143,6 +143,34 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
   Greats of their own - the Ready card's "vs Phillip's options  Great 1 / 5".
   On Success: Next Trial waits for the last tier. A Trial with slot chances
   and no tier flag plays them from the start, as version 5 did.
+- **G. A punish on you, judged on how it went for you** (goal *escape*, 6;
+  2026-11-17, after "DI it away" passed the moment the stick was held at
+  Phillip's angle and failed an ASDI down into a true punish). The rule: a
+  Trial passes on what happened to you, never on one prescribed input.
+  - The savestate starts `lead` frames (the goal's last u16, which was
+    padding) before the opening hit. From Ready, your own real game plays
+    the lead-in with nothing taking it over, the panel saying "Here it
+    comes"; on the hit's first hitlag frame the controller is yours
+    (`stc_playback_cancelled_hmn`, Record's takeover path) and the panel
+    says "Get out": DI, SDI, ASDI, teching and mashing are all yours.
+  - Judged from the takeover: "GREAT! Hit back" when a hit of yours lands;
+    "MISS - lost the stock" when you die. Once the punish on you is over by
+    Slippi's rule (you in control, then 46 frames without being hit or
+    grabbed), or the attempt's end frame comes (zekku's: the real punish's
+    end and a little after): "GREAT! Survived" / "GREAT! Got out alive"
+    where the real game lost the stock (the flag `LOST`, 0x08), else
+    "GREAT! Took only 12%" under `n` percent taken since the takeover
+    (zekku sends the real game's damage less a clear margin), else "MISS -
+    took 30% (need <24%)". Never hit at all: "GREAT! Not hit".
+  - The card's goal is the outcome - "Take less than 24%", or "Survive it"
+    with the flag - and Phillip's DI, when zekku sends one, is a hint on a
+    row of its own, labeled as his: "Phillip: DI up-left".
+  - After a different DI the CPU still leaves its recording once the
+    attempt departs from the real game's hits (D), so "not caught by the
+    real follow-up" counts as getting out; the tiered Trial's second tier
+    (E) is Phillip's own follow-ups.
+  - A build from before this reads goal 6 as free play (practice.c's
+    `PRACTICE_GOAL_COUNT`), so zekku only sends it to an ISO that has it.
 - **Practice file version 6** (`PracticeTrialGoal` in practice.h): a table of
   what each Trial is, by its name, at 0x84 - the moment's kind for the card,
   the goal, Greats to clear it, the CPU slot of Phillip's line, the DI, the
