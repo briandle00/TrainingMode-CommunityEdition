@@ -224,6 +224,31 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
   - Words: "Survive", "Take under 24%", "MISS - took 30% (goal: under
     24%)". The panel's rows are 40 characters (80 bytes a row) so the
     longest result fits.
+- **J. After the Result** (Trials menu; practice-loop-keep-going, 2026-11-18).
+  Reset (the default): the moment starts over half a second after a result,
+  as before. Keep Going: the result is judged, said and counted the same,
+  and play goes on from there. From the frame it is decided the CPU is the
+  Lab's (D's departure path: its CPU Options, as installed random DI, random
+  tech and getting back to the stage) and the controller is yours if a
+  lead-in still had it; nothing more is judged. The panel adds "D-Down:
+  Reset" (and "D-Left/Right: Other Trials" in a set). D-Down, a death of
+  either fighter (half a second after it), the other Trials or Restart
+  start the moment over; a clear does not move on to the next Trial by
+  itself (D-Right does). Picking Reset in the menu while playing on starts
+  it over at once. D-Down is never Frame Advance while it is Reset.
+- **K. Attempts** (Trials menu). Scored (the menu's default, and every
+  request before version 7): every attempt counts, as before. Practice: each
+  attempt is judged and its result said the same, and none is counted - no
+  attempt, Great, clear or run record; the results' `unscored` says how many
+  there were. An attempt counts as the option was when it started. The
+  panel always says which: "Practice: not counted", or "Scored: Great 2 / 5"
+  (in place of the Ready card's "Great 2 / 5" row; "Scored: Phillip's
+  options, Great 1 / 5" on the second tier). The Lab's chase count stays out
+  of a Trial in Practice and out of play after a result. Both options ride
+  through the import screen as `onload_slot` bits 1 and 2.
+- **Practice file version 7**: the request's `trial_flags` (0x37, padding
+  before): `PRACTICE_TRIAL_KEEP_GOING`, `PRACTICE_TRIAL_UNSCORED` for every
+  Trial it opens; the results' `unscored` (0x11E).
 - **Practice file version 6** (`PracticeTrialGoal` in practice.h): a table of
   what each Trial is, by its name, at 0x84 - the moment's kind for the card,
   the goal, Greats to clear it, the CPU slot of Phillip's line, the DI, the

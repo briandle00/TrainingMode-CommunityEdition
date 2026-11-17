@@ -2666,7 +2666,8 @@ static void Lab_ChaseClose(int counted, int caught, int cpu_state)
     if (!stc_chase_open)
         return;
     stc_chase_open = false;
-    if (!counted || event_vars->Practice_Count == NULL)
+    // (not in a Trial's Practice, nor in its play after a result: Trials_CountsChases)
+    if (!counted || event_vars->Practice_Count == NULL || !Trials_CountsChases())
         return;
     event_vars->Practice_Detail(stc_chase_frames, stc_chase_throw, cpu_state);
     event_vars->Practice_Count(LAB_CHASE_ROW, LAB_REC_CHASE, caught);
@@ -6310,6 +6311,24 @@ static int stc_trial_pct_t = -1;        // the recording's frame they are from
 #define TRIAL_RETIME 8
 static int stc_trial_cpu_shift = 0;     // frames the CPU's recording plays late (+) or early (-)
 #define TRIAL_HIT_RISE 0.5f
+// J. After the Result (Trials > After the Result, or zekku's request: the
+// onload bit TRIAL_ONLOAD_KEEPGOING). Reset starts the moment over half a
+// second after a result, as it always did. Keep Going plays on from where
+// it is: the result is judged, said and counted the same, and from the
+// frame it is decided the CPU is the Lab's (D's path: its CPU Options, as
+// installed random DI, random tech and getting back to the stage) and the
+// controller yours if a lead-in still had it. Nothing more is judged until
+// the moment starts over: D-Down, a death of either fighter (half a second
+// after it, as after a result), the other Trials, Restart.
+static int stc_trial_keep = false;      // playing on after this attempt's result
+static int stc_trial_keep_dead = 0;     // frames since a fighter died while playing on (0: none)
+// K. Attempts (Trials > Attempts, or zekku's request: TRIAL_ONLOAD_PRACTICE).
+// Scored counts every attempt, as it always did. Practice judges and says
+// each attempt the same and counts none of them - no attempt, Great, clear
+// or run record; zekku is told only how many there were (Practice_Unscored).
+// An attempt counts as the option was when it started: a change counts from
+// the next one. The panel always says which it is.
+static int stc_trial_scored = true;     // the attempt under way counts
 static void Trials_HUDBuild(void);
 static void Trials_Copy(char *dst, const char *src, int size);
 static int Trials_Tier2(void);
@@ -6318,6 +6337,55 @@ int Trials_On(void) { return stc_trial_mode != TRIAL_OFF; }
 // the Ready card is up: the Lab's HUD that would draw over it (Recording's
 // playback bar and its arrow, the input display's controllers) stays hidden
 int Trials_CardUp(void) { return stc_trial_mode == TRIAL_TRY && stc_trial_ready; }
+// J: playing on after a result (D-Down is Reset, not the Lab's)
+int Trials_Kept(void) { return stc_trial_mode == TRIAL_TRY && stc_trial_keep; }
+static int stc_trial_ddown_taken = false;   // D-Down was Reset this frame (Trials_KeptThink)
+// D-Down is Trials' on this frame: Event_Update leaves frame advance alone
+// whether it runs before or after Trials_Think
+int Trials_TakesDDown(void)
+{
+    int taken = Trials_Kept() || stc_trial_ddown_taken;
+    stc_trial_ddown_taken = false;
+    return taken;
+}
+static int Trials_KeepOn(void)
+{
+    return LabOptions_Trials[OPTTRIAL_AFTER].val == TRIAL_AFTER_KEEP;
+}
+// K: the next attempt counts
+static int Trials_ScoredOn(void)
+{
+    return LabOptions_Trials[OPTTRIAL_ATTEMPTS].val == TRIAL_ATTEMPTS_SCORED;
+}
+// K: the Lab's chase count (a throw and what came after it, its own row)
+// stays out of a Trial in Practice, and out of play after a result
+int Trials_CountsChases(void)
+{
+    return stc_trial_mode != TRIAL_TRY || (Trials_ScoredOn() && !stc_trial_keep);
+}
+// K: an attempt in Practice, played: how many there were, nothing counted
+static void Trials_Unscored(void)
+{
+    if (event_vars->Practice_Unscored != NULL)
+        event_vars->Practice_Unscored();
+}
+
+// J: Keep Going from this frame on - the CPU the Lab's (as D's departure
+// makes it), your side yours; the attempt's result stays as it was decided
+static void Trials_KeepStart(void)
+{
+    if (stc_trial_keep || !Trials_KeepOn() || stc_trial_mode != TRIAL_TRY || !stc_trial_attempting)
+        return;
+    stc_trial_keep = true;
+    stc_trial_keep_dead = 0;
+    stc_trial_departed = true;
+    stc_playback_cancelled_cpu = true;
+    if (!stc_trial_handed) {
+        // (a result in the lead-in, "No result - extra hit": the controller now)
+        stc_trial_handed = true;
+        stc_playback_cancelled_hmn = true;
+    }
+}
 
 // The game's offscreen side arrows (if_2FD9.c: four HUD models from IfAll's
 // Stc_rarwmdls, one per port, that point at a fighter past the screen's left
@@ -6505,17 +6573,24 @@ static void Trials_Result(int great, const char *text)
     stc_trial_result_timer = 0;
     Trials_Copy(stc_trial_result_text, text, sizeof(stc_trial_result_text));
     if (great) {
-        stc_trial_cleared = true;
-        u8 *g = Trials_Tier2() ? Trials_Greats2() : Trials_Greats();
-        if (*g < 255)
-            (*g)++;
+        // (K: a Great in Practice is said, never counted toward the clear)
+        if (stc_trial_scored) {
+            stc_trial_cleared = true;
+            u8 *g = Trials_Tier2() ? Trials_Greats2() : Trials_Greats();
+            if (*g < 255)
+                (*g)++;
+        }
         SFX_PlayCommon(1);
     } else {
         SFX_PlayCommon(3);
     }
-    Trials_Attempt(great);
+    if (stc_trial_scored)
+        Trials_Attempt(great);
+    else
+        Trials_Unscored();
     // a result is never lost to Dolphin closing: written now, while it is up
     event_vars->Practice_Save();
+    Trials_KeepStart();     // J: After the Result: Keep Going
     Trials_HUDBuild();
 }
 
@@ -6530,6 +6605,7 @@ static void Trials_Void(const char *text)
     stc_trial_result_timer = 0;
     Trials_Copy(stc_trial_result_text, text, sizeof(stc_trial_result_text));
     SFX_PlayCommon(3);
+    Trials_KeepStart();     // J: After the Result: Keep Going
     Trials_HUDBuild();
 }
 
@@ -6745,7 +6821,13 @@ static void Trials_TimeUp(FighterData *hmn_data)
         Trials_Result(false, say);
         return;
     }
-    Record_LoadSavestate(rec_state);    // nothing to judge: Ready again
+    // nothing to judge: Ready again - or, Keep Going, play on
+    if (Trials_KeepOn() && stc_trial_attempting) {
+        Trials_KeepStart();
+        Trials_HUDBuild();
+        return;
+    }
+    Record_LoadSavestate(rec_state);
 }
 
 // one side's hits this frame against the real game's (`real`, frames from the
@@ -7019,6 +7101,34 @@ static const char *Trials_DIWord(int di)
     return dirs[((di + 22) % 360) / 45];
 }
 
+// K: a row of the panel saying whether attempts count - "Practice: not
+// counted", or "Scored:" and the Greats of the clears it takes (E: once their
+// real game is cleared, Phillip's options'). Returns 1.
+static int Trials_ScoreRow(TrialPanelRow *r, int scored)
+{
+    int need = Trials_Clears();
+    if (!scored) {
+        sprintf(r->label, "Practice:");
+        sprintf(r->info, "not counted");
+        return 1;
+    }
+    sprintf(r->label, "Scored:");
+    if (Trials_Tier2()) {
+        int g2 = *Trials_Greats2();
+        if (g2 >= need)
+            sprintf(r->info, "Phillip's options cleared");
+        else
+            sprintf(r->info, "Phillip's options, Great %d / %d", g2 & 0xFF, need & 0xFF);
+    } else {
+        int g = *Trials_Greats();
+        if (g >= need)
+            sprintf(r->info, "Cleared - Great %d / %d", need & 0xFF, need & 0xFF);
+        else
+            sprintf(r->info, "Great %d / %d", g & 0xFF, need & 0xFF);
+    }
+    return 1;
+}
+
 // The Ready screen's lines, as rows of the panel (label, info), in
 // stc_trial_panel - drawn as one card in the middle (Trials_HUD_GX) and read
 // back out of RAM by the end-to-end tests. Returns how many.
@@ -7050,26 +7160,9 @@ static int Trials_ReadyRows(void)
         sprintf(r[n].info, "DI %s", Trials_DIWord(stc_trial_goal.di));
         n++;
     }
-    // the Greats so far, of the clears it takes
-    if (stc_trial_target_n > 0) {
-        int g = *Trials_Greats(), need = Trials_Clears();
-        if (Trials_Tier2()) {
-            // E: their real game cleared, Phillip's options now
-            int g2 = *Trials_Greats2();
-            sprintf(r[n].label, "vs Phillip's options");
-            if (g2 >= need)
-                sprintf(r[n].info, "Cleared - Great %d / %d", need, need);
-            else
-                sprintf(r[n].info, "Great %d / %d", g2, need);
-        } else {
-            if (g >= need)
-                sprintf(r[n].label, "Cleared - Great %d / %d", need, need);
-            else
-                sprintf(r[n].label, "Great %d / %d", g, need);
-            r[n].info[0] = 0;
-        }
-        n++;
-    }
+    // K: whether the next attempt counts, and the Greats so far when it does
+    if (stc_trial_target_n > 0)
+        n += Trials_ScoreRow(&r[n], Trials_ScoredOn());
     sprintf(r[n].label, "Move to start");
     r[n].info[0] = 0;
     n++;
@@ -7087,6 +7180,25 @@ static int Trials_ReadyRows(void)
         n++;
     }
     return n;
+}
+
+// K: an attempt's panel says whether it counts: Try It with something to judge
+static int Trials_ScoreShown(void)
+{
+    return stc_trial_mode == TRIAL_TRY && !stc_trial_learning && stc_trial_target_n > 0
+        && stc_trial_watching == TRIAL_WATCH_NONE;
+}
+// K: the attempt under way's (until its result), else the next one's
+static int Trials_ScoredNow(void)
+{
+    return stc_trial_attempting && stc_trial_result == TRIAL_RESULT_NONE ? stc_trial_scored
+                                                                         : Trials_ScoredOn();
+}
+
+// J: the rows saying what to press while playing on after a result (0: none)
+static int Trials_KeptRowsN(void)
+{
+    return !Trials_Kept() || stc_trial_ready ? 0 : 1 + (stc_trials_n > 1);
 }
 
 static void Trials_HUDBuild(void)
@@ -7136,6 +7248,8 @@ static void Trials_HUDBuild(void)
             Trials_Copy(stc_trial_panel[n].info, goal, TRIAL_HUD_TEXT);
             n++;
         }
+        if (Trials_ScoreShown())
+            n += Trials_ScoreRow(&stc_trial_panel[n], Trials_ScoredNow());
         goto rows_done;
     }
     n++;
@@ -7149,8 +7263,12 @@ static void Trials_HUDBuild(void)
         stc_trial_panel[n].info[k] = 0;
         n++;
     }
+    // K: whether this attempt counts (one of the window's rows)
+    if (Trials_ScoreShown())
+        n += Trials_ScoreRow(&stc_trial_panel[n], Trials_ScoredNow());
     int top = n;
     int rows = TRIAL_HUD_ROWS - (top - 1);      // the punish's line takes one of them
+    rows -= Trials_KeptRowsN();                 // (J: and what to press while playing on)
     int demo = stc_trial_learning || stc_trial_target_n < 0 || stc_trial_mode == TRIAL_DEMO
         || stc_trial_watching != TRIAL_WATCH_NONE;
 
@@ -7207,6 +7325,17 @@ static void Trials_HUDBuild(void)
         n++;
     }
 rows_done:
+    // J: playing on after the result: what to press, under it
+    if (Trials_KeptRowsN() > 0 && n + Trials_KeptRowsN() <= TRIAL_HUD_ROWS + 2) {
+        sprintf(stc_trial_panel[n].label, "D-Down:");
+        sprintf(stc_trial_panel[n].info, "Reset");
+        n++;
+        if (stc_trials_n > 1) {
+            sprintf(stc_trial_panel[n].label, "D-Left/Right:");
+            sprintf(stc_trial_panel[n].info, "Other Trials");
+            n++;
+        }
+    }
     for (int i = 0; i < n; i++) {
         stc_trial_hud_labelp[i] = stc_trial_panel[i].label;
         stc_trial_hud_infop[i] = stc_trial_panel[i].info;
@@ -7319,8 +7448,9 @@ static void Trials_HUD_GX(GOBJ *gobj, int pass)
     Trials_CardRest(0, false);
     event_vars->HUD_DrawInfoPanel(stc_trial_hud_labelp, stc_trial_hud_infop,
                                   stc_trial_hud_rows);
-    // the result, big in the middle
-    if (stc_trial_result != TRIAL_RESULT_NONE) {
+    // the result, big in the middle (J: playing on, for its half second only)
+    if (stc_trial_result != TRIAL_RESULT_NONE
+            && !(stc_trial_keep && stc_trial_result_timer >= TRIAL_RESULT_WAIT)) {
         // (clear of the panel on the right: x 17 on)
         Rect bg = { -19.f, 1.5f, 35.f, 7.f };
         GXColor dark = stc_trial_result == TRIAL_RESULT_GREAT
@@ -7515,7 +7645,9 @@ static void Trials_Go(int delta)
     *onload_fileno = t->file_no;
     *onload_slot = stc_trial_slot | TRIAL_ONLOAD_AUTOSTART
         | (stc_trial_mode << TRIAL_ONLOAD_MODE_SHIFT)
-        | (LabOptions_Trials[OPTTRIAL_ONSUCCESS].val == TRIAL_SUCCESS_NEXT ? TRIAL_ONLOAD_GONEXT : 0);
+        | (LabOptions_Trials[OPTTRIAL_ONSUCCESS].val == TRIAL_SUCCESS_NEXT ? TRIAL_ONLOAD_GONEXT : 0)
+        | (Trials_KeepOn() ? TRIAL_ONLOAD_KEEPGOING : 0)
+        | (Trials_ScoredOn() ? 0 : TRIAL_ONLOAD_PRACTICE);
     Lab_Exit(0);
 }
 
@@ -7546,6 +7678,7 @@ static void Trials_AttemptStart(void)
 {
     stc_trial_ready = false;
     stc_trial_attempting = true;
+    stc_trial_scored = Trials_ScoredOn();       // K: as the option is now, to its end
     LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_NONE;
     // (a hit is a percent rise from the attempt's own frames: never from the
     // percents before the moment's savestate was first loaded)
@@ -7628,6 +7761,10 @@ void Trials_Resume(int onload_bits)
     int mode = (onload_bits >> TRIAL_ONLOAD_MODE_SHIFT) & 3;
     LabOptions_Trials[OPTTRIAL_ONSUCCESS].val =
         (onload_bits & TRIAL_ONLOAD_GONEXT) ? TRIAL_SUCCESS_NEXT : TRIAL_SUCCESS_REPEAT;
+    LabOptions_Trials[OPTTRIAL_AFTER].val =
+        (onload_bits & TRIAL_ONLOAD_KEEPGOING) ? TRIAL_AFTER_KEEP : TRIAL_AFTER_RESET;
+    LabOptions_Trials[OPTTRIAL_ATTEMPTS].val =
+        (onload_bits & TRIAL_ONLOAD_PRACTICE) ? TRIAL_ATTEMPTS_PRACTICE : TRIAL_ATTEMPTS_SCORED;
     if (mode == TRIAL_OFF || mode >= TRIAL_MODE_COUNT)
         return;
     LabOptions_Trials[OPTTRIAL_MODE].val = mode;
@@ -7644,10 +7781,16 @@ void Trials_OnRestore(void)
     // an attempt of yours that ended without the clear (a clear has counted itself)
     // (one cut off before its result: Restart, the other Trials)
     if (stc_trial_mode == TRIAL_TRY && !stc_trial_learning && stc_trial_target_n > 0 && ran
-            && stc_trial_attempting && stc_trial_result == TRIAL_RESULT_NONE)
-        Trials_Attempt(false);
+            && stc_trial_attempting && stc_trial_result == TRIAL_RESULT_NONE) {
+        if (stc_trial_scored)
+            Trials_Attempt(false);
+        else
+            Trials_Unscored();
+    }
     stc_trial_result = TRIAL_RESULT_NONE;
     stc_trial_result_timer = 0;
+    stc_trial_keep = false;
+    stc_trial_keep_dead = 0;
     stc_trial_hits = 0;
     stc_trial_reset = 0;
     stc_trial_own = false;
@@ -7898,6 +8041,64 @@ static void Trials_Steps(FighterData *hmn_data, int changed, int landed, int mov
     }
 }
 
+// the moment again from its start (Ready): after a result, or while playing
+// on after one (D-Down, a death)
+static void Trials_Again(void)
+{
+    // I: your side on its recording from the load on (Trials_LeadArm)
+    if (Trials_Lead() > 0) {
+        Trials_LeadArm();
+        ((FighterData *)Fighter_GetGObj(0)->userdata)->pad_index = stc_null_controller;
+    }
+    Record_LoadSavestate(rec_state);
+}
+
+static int Trials_Dead(FighterData *d)
+{
+    return ASID_DEADDOWN <= d->state_id && d->state_id <= ASID_DEADUPFALLHITCAMERAICE;
+}
+
+// J: a frame of playing on after the result. Nothing is judged; the result's
+// big line stays its half second (the panel keeps it); D-Down starts the
+// moment over, and so does a death of either fighter, half a second after it
+// (the stock is the end of the moment: the Lab would bring them back on its
+// platform, which is no part of it)
+static void Trials_KeptThink(FighterData *hmn_data, FighterData *cpu_data)
+{
+    if (stc_trial_result != TRIAL_RESULT_NONE && stc_trial_result_timer < TRIAL_RESULT_WAIT)
+        stc_trial_result_timer++;
+    if (Pause_CheckStatus(1) != 2) {
+        for (int port = 0; port < 4; port++) {
+            HSD_Pad *pad = PadGetMaster(port);
+            if (pad != NULL && (pad->down & HSD_BUTTON_DPAD_DOWN)) {
+                stc_trial_ddown_taken = true;
+                Trials_Again();
+                return;
+            }
+        }
+    }
+    if (stc_trial_keep_dead > 0 || Trials_Dead(hmn_data) || Trials_Dead(cpu_data)) {
+        if (++stc_trial_keep_dead >= TRIAL_RESULT_WAIT)
+            Trials_Again();
+    }
+}
+
+// After the Result changed in the menu: Reset while playing on starts the
+// moment over now
+void Trials_ChangeAfter(GOBJ *menu_gobj, int value)
+{
+    if (value == TRIAL_AFTER_RESET && Trials_Kept())
+        Trials_Again();
+}
+
+// K: Attempts changed in the menu: the panel says it at once; an attempt
+// under way stays as it started
+void Trials_ChangeAttempts(GOBJ *menu_gobj, int value)
+{
+    if (stc_trial_mode != TRIAL_OFF)
+        Trials_HUDBuild();
+}
+
 void Trials_Think(GOBJ *hmn, GOBJ *cpu)
 {
     if (stc_trial_mode == TRIAL_OFF)
@@ -7916,6 +8117,13 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
         }
     }
 
+    // J: After the Result: Keep Going - playing on from the result (a clear
+    // moves on to the next Trial with D-Right, not by itself)
+    if (stc_trial_keep) {
+        Trials_KeptThink(hmn_data, cpu_data);
+        return;
+    }
+
     // the result up: half a second to see it, then Ready again - or the next
     // Trial, once this one is cleared (On Success: Next Trial)
     if (stc_trial_result != TRIAL_RESULT_NONE) {
@@ -7924,13 +8132,12 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
                     && LabOptions_Trials[OPTTRIAL_ONSUCCESS].val == TRIAL_SUCCESS_NEXT
                     && stc_trials_cur >= 0 && stc_trials_cur + 1 < stc_trials_n)
                 Trials_Go(1);
-            else {
-                // I: your side on its recording from the load on (Trials_LeadArm)
-                if (Trials_Lead() > 0) {
-                    Trials_LeadArm();
-                    hmn_data->pad_index = stc_null_controller;
-                }
-                Record_LoadSavestate(rec_state);
+            else if (Trials_KeepOn() && stc_trial_attempting) {
+                // (Keep Going picked in the menu while the result was up)
+                Trials_KeepStart();
+                Trials_HUDBuild();
+            } else {
+                Trials_Again();
             }
         }
         return;
@@ -9678,7 +9885,8 @@ void Event_Update(void)
     // Toggle frame advance
     HSD_Pad *pad = PadGetMaster(stc_hmn_controller);
     int frame_advance_mask = 0;
-    if (LabOptions_Controls[OPTCTRL_DPAD_DOWN].val == DPAD_D_FRAME_ADVANCE)
+    // (a Trial playing on after its result has D-Down as Reset)
+    if (LabOptions_Controls[OPTCTRL_DPAD_DOWN].val == DPAD_D_FRAME_ADVANCE && !Trials_TakesDDown())
         frame_advance_mask = HSD_BUTTON_DPAD_DOWN;
     if (pad->down & frame_advance_mask)
         LabOptions_General[OPTGEN_FRAME].val ^= 1;

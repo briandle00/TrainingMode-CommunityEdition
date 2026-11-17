@@ -13,14 +13,16 @@
 // version 2 adds the fields from 0x30 on and the steps and options blocks;
 // version 3 the run ring; version 4 the punish a Trial is about (0x38);
 // version 5 the chance of each CPU recording slot in a Trial (0x80);
-// version 6 what each Trial is and what it is judged on (0x84).
+// version 6 what each Trial is and what it is judged on (0x84);
+// version 7 the request's trial flags (0x37): After the Result and Attempts,
+// and the results' count of attempts played in Practice (0x11E).
 // The magic stays "MLP1" either way, so an older build still opens what a
 // version 2 request's header names (Melee Lab writes a routine's first step
 // into the header too) and ignores the rest.
 
 #define PRACTICE_FILENAME "MLPRACTICE"
 #define PRACTICE_SIZE 8192                 // one card block
-#define PRACTICE_VERSION 6                 // what this build reads and writes
+#define PRACTICE_VERSION 7                 // what this build reads and writes
 #define PRACTICE_ROWS 64
 #define PRACTICE_STEPS 8
 #define PRACTICE_OPTIONS 32
@@ -62,10 +64,16 @@ typedef struct PracticeRequest
     u8 options_n;       // 0x34 option records in use at 0x1400
     u8 steps_n;         // 0x35 routine steps in use at 0x1200; 0: no routine
     u8 routine_flags;   // 0x36 PRACTICE_ROUTINE_*
-    u8 pad2;            // 0x37
+    u8 trial_flags;     // 0x37 version 7: PRACTICE_TRIAL_* for every Trial it opens; padding before
 } PracticeRequest;      // 0x38
 
 #define PRACTICE_ROUTINE_SHUFFLE 0x01   // play the steps in a random order
+// After the Result: Keep Going - a judged attempt plays on from where it is,
+// the CPU the Lab's, instead of the moment starting over (lab.c, Trials)
+#define PRACTICE_TRIAL_KEEP_GOING 0x01
+// Attempts: Practice - judged and shown, never counted (no attempt, pass or
+// run record; the results' `unscored` says how many there were)
+#define PRACTICE_TRIAL_UNSCORED 0x02
 
 // Version 4: the punish a Trial is about. Melee Lab's reversal Trials send
 // the punish Phillip found as a line - "WD OoS > grab" - right after the
@@ -228,7 +236,8 @@ typedef struct PracticeResults
     u32 version;        // 0x118 PRACTICE_VERSION of the build that wrote it (0: version 1)
     u8 step;            // 0x11C the routine step being played, record index; 0xFF: none
     u8 steps_done;      // 0x11D steps whose goal was reached
-    u8 pad[2];          // 0x11E
+    u8 unscored;        // 0x11E version 7: Trial attempts played in Practice, not counted (to 255)
+    u8 pad;             // 0x11F
     PracticeRow rows[PRACTICE_ROWS]; // 0x120
 } PracticeResults;      // to 0x1120
 
@@ -375,6 +384,7 @@ void Practice_Update(void);
 void Practice_Tick(void);
 void Practice_Row(const char *name);
 void Practice_Attempt(int passed, int progress, int goal);
+void Practice_Unscored(void);
 void Practice_Count(const char *row, int kind, int passed);
 void Practice_Save(void);
 void Practice_Detail(int v0, int v1, int v2);

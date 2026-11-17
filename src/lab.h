@@ -3814,6 +3814,8 @@ enum lab_trials_option
 {
     OPTTRIAL_MODE,
     OPTTRIAL_ONSUCCESS,
+    OPTTRIAL_AFTER,
+    OPTTRIAL_ATTEMPTS,
     OPTTRIAL_NEXT,
     OPTTRIAL_PREV,
     OPTTRIAL_RESTART,
@@ -3827,6 +3829,21 @@ enum lab_trial_onsuccess
     TRIAL_SUCCESS_NEXT,
 };
 
+// After the Result: the moment starts over (Reset), or play goes on from
+// where it is with the Lab's CPU (Keep Going)
+enum lab_trial_after
+{
+    TRIAL_AFTER_RESET,
+    TRIAL_AFTER_KEEP,
+};
+
+// Attempts: judged and shown either way; counted only when Scored
+enum lab_trial_attempts
+{
+    TRIAL_ATTEMPTS_PRACTICE,
+    TRIAL_ATTEMPTS_SCORED,
+};
+
 enum lab_trial_mode
 {
     TRIAL_OFF,
@@ -3838,8 +3855,15 @@ enum lab_trial_mode
 
 static const char *LabValues_TrialMode[] = {"Off", "Watch Demo", "Try It"};
 static const char *LabValues_TrialOnSuccess[] = {"Repeat", "Next Trial"};
+static const char *LabValues_TrialAfter[] = {"Reset", "Keep Going"};
+static const char *LabValues_TrialAttempts[] = {"Practice", "Scored"};
 
 void Trials_ChangeMode(GOBJ *menu_gobj, int value);
+void Trials_ChangeAfter(GOBJ *menu_gobj, int value);
+void Trials_ChangeAttempts(GOBJ *menu_gobj, int value);
+int Trials_CountsChases(void);
+int Trials_Kept(void);
+int Trials_TakesDDown(void);
 void Trials_Restart(GOBJ *menu_gobj);
 void Trials_Next(GOBJ *menu_gobj);
 void Trials_Prev(GOBJ *menu_gobj);
@@ -3872,6 +3896,27 @@ static EventOption LabOptions_Trials[OPTTRIAL_COUNT] = {
                  "Next Trial: move on to the next one."},
         .values = LabValues_TrialOnSuccess,
         .value_num = countof(LabValues_TrialOnSuccess),
+    },
+    {
+        .kind = OPTKIND_STRING,
+        .name = "After the Result",
+        .desc = {"Reset: back to the start of the moment.",
+                 "Keep Going: play on from there, the CPU",
+                 "the Lab's. D-Pad Down: back to the start."},
+        .values = LabValues_TrialAfter,
+        .value_num = countof(LabValues_TrialAfter),
+        .OnChange = Trials_ChangeAfter,
+    },
+    {
+        .kind = OPTKIND_STRING,
+        .name = "Attempts",
+        .desc = {"Practice: judged and shown, not counted.",
+                 "Scored: every attempt counts.",
+                 "A change counts from the next attempt."},
+        .values = LabValues_TrialAttempts,
+        .value_num = countof(LabValues_TrialAttempts),
+        .val = TRIAL_ATTEMPTS_SCORED,
+        .OnChange = Trials_ChangeAttempts,
     },
     {
         .kind = OPTKIND_FUNC,

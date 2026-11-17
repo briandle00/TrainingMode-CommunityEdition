@@ -310,6 +310,9 @@ typedef struct EventVars
     // PracticeTrialGoal copied into `goal`; its row in the table, from 1 (a
     // Trial attempt's run record carries it); 0 when the request names none
     int (*Practice_TrialGoal)(const char *trial, void *goal);
+    // ...and a Trial attempt played in Practice: not counted, only how many
+    // (version 7)
+    void (*Practice_Unscored)(void);
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)

@@ -38,6 +38,8 @@ _Static_assert(sizeof(PracticeSlotChances) == 0x28, "slot chances");
 // (TRIAL_ONLOAD_* in lab_common.h, which is the Lab's own header).
 static s8 *stc_onload_fileno = R13_OFFSET(-0x4670);
 static s8 *stc_onload_slot = R13_OFFSET(-0x466F);
+#define ONLOAD_KEEPGOING 0x02
+#define ONLOAD_PRACTICE 0x04
 #define ONLOAD_GONEXT 0x08
 #define ONLOAD_MODE_SHIFT 4
 #define ONLOAD_AUTOSTART 0x40
@@ -497,8 +499,13 @@ static int Practice_Setup(PracticeStep *s, int file_no)
         // the Lab's import screen takes it from here: the same hand-off as a
         // trial with other fighters (lab_css.c, Trials_AutostartThink)
         *stc_onload_fileno = file_no;
+        // (After the Result and Attempts are the request's, for every Trial
+        // it opens: version 7; before it Reset and Scored, as always)
+        int flags = stc_practice.req.version >= 7 ? stc_practice.req.trial_flags : 0;
         *stc_onload_slot = ONLOAD_AUTOSTART | ((s->trial_mode & 3) << ONLOAD_MODE_SHIFT)
-            | (s->next_on_success ? ONLOAD_GONEXT : 0);
+            | (s->next_on_success ? ONLOAD_GONEXT : 0)
+            | ((flags & PRACTICE_TRIAL_KEEP_GOING) ? ONLOAD_KEEPGOING : 0)
+            | ((flags & PRACTICE_TRIAL_UNSCORED) ? ONLOAD_PRACTICE : 0);
     } else {
         EventDesc *desc = GetEventDesc(page, event);
         if (s->fighter != 0xFF) {
@@ -1008,6 +1015,19 @@ static void Practice_AttemptRow(int row_i, int kind, int passed, int progress, i
 void Practice_Attempt(int passed, int progress, int goal)
 {
     Practice_AttemptRow(stc_practice_row, stc_rec_kind, passed, progress, goal);
+}
+
+// A Trial attempt played in Practice (Trials > Attempts): judged on screen,
+// never counted - no attempt, pass or run record, only how many there were
+// (the results' `unscored`, version 7), so zekku can say the sitting was
+// practice rather than "nothing counted"
+void Practice_Unscored(void)
+{
+    if (!stc_practice_on)
+        return;
+    if (stc_practice.res.unscored < 255)
+        stc_practice.res.unscored++;
+    stc_practice_dirty = true;
 }
 
 // An attempt on a row of its own, beside the event's (the Lab's chase after
