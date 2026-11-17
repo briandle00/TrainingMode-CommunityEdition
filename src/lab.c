@@ -5386,11 +5386,13 @@ void Record_Update(int ply, RecInputData *input_data, RecInputData *rerecord_inp
         {
             if (cancelled)
                 return;
+            // the CPU's recording re-timed to your hits in a Trial (Trials_CPUShift)
+            int play_frame = curr_frame - (ply == 1 ? Trials_CPUShift() : 0);
             // ensure we have an input for this frame
-            if (curr_frame < rec_start || (curr_frame - rec_start) > (input_data->num))
+            if (play_frame < 1 || play_frame < rec_start || (play_frame - rec_start) > (input_data->num))
                 return;
 
-            RecInputs *inputs = &input_data->inputs[curr_frame - 1];
+            RecInputs *inputs = &input_data->inputs[play_frame - 1];
             Record_SetInputs(fighter, inputs, event_vars->loaded_mirrored);
             break;
         }
@@ -6174,6 +6176,7 @@ static int stc_trial_chances_set = false; // the Lab's CPU slot chances are ours
 #define TRIAL_GOAL_TIERED 0x01
 #define TRIAL_GOAL_PUNISH 0x02
 #define TRIAL_GOAL_LOST 0x08
+#define TRIAL_VOID_TEXT "Not judged - the hit missed"
 typedef struct TrialGoal
 {
     char trial[32];
@@ -6274,6 +6277,16 @@ static u8 stc_trial_hmn_met = 0;        // ...and on the human
 static float stc_trial_hmn_pct = -1;    // the human's percent on the frame before; -1 none yet
 static float stc_trial_cpu_pct = -1;    // ...and the CPU's
 static int stc_trial_pct_t = -1;        // the recording's frame they are from
+// H. The CPU's recording re-timed to your hits (an idea from Petey's -
+// 0xburn's - Combo Coach for TM-CE: an opponent timing buffer). A hit of
+// yours up to TRIAL_RETIME frames before or after one the real game had on
+// them is that hit: from then on the CPU plays its recording that much
+// earlier or later, so its DI, SDI, tech and everything after come on your
+// hit, not on the real game's frame - a retried punish meets their real
+// reactions to it. Further off than that, the attempt has gone its own way
+// (D). The hits on you are compared on the CPU's shifted frame too.
+#define TRIAL_RETIME 8
+static int stc_trial_cpu_shift = 0;     // frames the CPU's recording plays late (+) or early (-)
 #define TRIAL_HIT_RISE 0.5f
 static void Trials_HUDBuild(void);
 static void Trials_Copy(char *dst, const char *src, int size);
@@ -6484,6 +6497,20 @@ static void Trials_Result(int great, const char *text)
     Trials_HUDBuild();
 }
 
+// G: an attempt that cannot be judged - its lead-in did not play out as the
+// real game, the opening hit never landing on you: said, never counted (a
+// hands-off attempt is never a pass because the setup went another way)
+static void Trials_Void(const char *text)
+{
+    if (stc_trial_result != TRIAL_RESULT_NONE || !stc_trial_attempting)
+        return;
+    stc_trial_result = TRIAL_RESULT_MISS;
+    stc_trial_result_timer = 0;
+    Trials_Copy(stc_trial_result_text, text, sizeof(stc_trial_result_text));
+    SFX_PlayCommon(3);
+    Trials_HUDBuild();
+}
+
 // a Trial judged on a B goal (hits, the stock, the DI)
 static int Trials_Judged(void)
 {
@@ -6510,7 +6537,7 @@ static void Trials_EscapeVerdict(FighterData *hmn_data, int over)
     if (taken > 999)
         taken = 999;
     if (!stc_trial_hit_taken) {
-        Trials_Result(true, "GREAT! Not hit");
+        Trials_Void(TRIAL_VOID_TEXT);
     } else if (stc_trial_goal.flags & TRIAL_GOAL_LOST) {
         Trials_Result(true, over ? "GREAT! Got out alive" : "GREAT! Survived");
     } else if (taken < stc_trial_goal.n) {
@@ -6621,6 +6648,13 @@ static void Trials_Judge(FighterData *hmn_data, GOBJ *hmn, FighterData *cpu_data
             stc_trial_p0 = hmn_data->dmg.percent;
         if (IsHitlagVictim(hmn) || Trials_Stunned(hs))
             stc_trial_hit_taken = true;
+        // the opening hit lands on the takeover's frame in the real game: not
+        // on you 3 frames on, the lead-in went another way (tm_replay's
+        // savestate is not every bit of the game's state) - nothing to judge
+        if (!stc_trial_hit_taken && Record_GetCurrFrame() > Trials_Lead() + TRIAL_HIT_SLACK) {
+            Trials_Void(TRIAL_VOID_TEXT);
+            break;
+        }
         if (ASID_DEADDOWN <= hs && hs <= ASID_DEADUPFALLHITCAMERAICE) {
             Trials_Result(false, "MISS - lost the stock");
             break;
@@ -6681,7 +6715,7 @@ static void Trials_TimeUp(FighterData *hmn_data)
 // one side's hits this frame against the real game's (`real`, frames from the
 // savestate, 0xFFFF none): a hit now not near any of them, or one of them
 // passed with no hit near it, is the attempt going its own way
-static int Trials_Off(const u16 *real, u8 *met, int t, int hit)
+static int Trials_Off(const u16 *real, u8 *met, int t, int hit, int slack)
 {
     int off = false, matched = !hit;
     for (int i = 0; i < 8; i++) {
@@ -6692,10 +6726,48 @@ static int Trials_Off(const u16 *real, u8 *met, int t, int hit)
             *met |= 1 << i;
             matched = true;
         }
-        if (!(*met & (1 << i)) && d > TRIAL_HIT_SLACK)
+        if (!(*met & (1 << i)) && d > slack)
             off = true;
     }
     return off || !matched;
+}
+
+// H: how far the CPU's recording is played from the attempt's frame (Record_Update)
+int Trials_CPUShift(void)
+{
+    if (stc_trial_mode != TRIAL_TRY || !stc_trial_attempting || stc_trial_departed
+            || stc_trial_watching != TRIAL_WATCH_NONE)
+        return 0;
+    return stc_trial_cpu_shift;
+}
+
+// H: a hit of yours on the CPU near one of the real game's it has not had
+// yet (more than 3 frames off, up to TRIAL_RETIME either way, the nearest):
+// the recording re-timed to it. Returns the attempt's frame on the CPU's
+// recording.
+static int Trials_Retime(int t, int cpu_hit)
+{
+    int tc = t - stc_trial_cpu_shift;
+    if (!cpu_hit)
+        return tc;
+    int best = -1, bd = TRIAL_RETIME + 1;
+    for (int i = 0; i < 8; i++) {
+        if (stc_trial_goal.cpu_hits[i] == 0xFFFF || (stc_trial_cpu_met & (1 << i)))
+            continue;
+        int d = tc - (int)stc_trial_goal.cpu_hits[i];
+        int ad = d < 0 ? -d : d;
+        if (ad < bd) {
+            bd = ad;
+            best = i;
+        }
+    }
+    // (within 3 frames it is the real game's own timing, as D has always
+    // taken it: no shift, so a replay of the real game stays the real game)
+    if (best >= 0 && bd > TRIAL_HIT_SLACK) {
+        stc_trial_cpu_shift += tc - (int)stc_trial_goal.cpu_hits[best];
+        tc = stc_trial_goal.cpu_hits[best];
+    }
+    return tc;
 }
 
 // the attempt against the real game's timeline, every frame: once it departs,
@@ -6725,8 +6797,11 @@ static void Trials_Departure(GOBJ *hmn, FighterData *hmn_data, GOBJ *cpu, Fighte
     if (stc_trial_departed || !stc_trial_has_goal || !(stc_trial_goal.flags & TRIAL_GOAL_TIMELINE)
             || !stc_trial_attempting || stc_trial_watching != TRIAL_WATCH_NONE)
         return;
-    int off = Trials_Off(stc_trial_goal.cpu_hits, &stc_trial_cpu_met, t, cpu_hit);
-    off |= Trials_Off(stc_trial_goal.hmn_hits, &stc_trial_hmn_met, t, hmn_hit);
+    // (a real hit on the CPU is missed only TRIAL_RETIME frames after it: a
+    // hit of yours that late is still that one, re-timed)
+    int tc = Trials_Retime(t, cpu_hit);
+    int off = Trials_Off(stc_trial_goal.cpu_hits, &stc_trial_cpu_met, tc, cpu_hit, TRIAL_RETIME);
+    off |= Trials_Off(stc_trial_goal.hmn_hits, &stc_trial_hmn_met, tc, hmn_hit, TRIAL_HIT_SLACK);
     if (off) {
         stc_trial_departed = true;
         stc_playback_cancelled_cpu = true;      // Record's path: the Lab's CPU from here
@@ -7362,6 +7437,7 @@ static void Trials_AttemptStart(void)
     // percents before the moment's savestate was first loaded)
     stc_trial_hmn_pct = stc_trial_cpu_pct = -1;
     stc_trial_pct_t = -1;
+    stc_trial_cpu_shift = 0;
     // G: a lead-in plays your own real game, nothing taking it over, until
     // the opening hit (Trials_Think hands the controller over)
     stc_trial_handed = false;
@@ -7471,6 +7547,7 @@ void Trials_OnRestore(void)
     stc_trial_cpu_met = stc_trial_hmn_met = 0;
     stc_trial_hmn_pct = stc_trial_cpu_pct = -1;
     stc_trial_pct_t = -1;
+    stc_trial_cpu_shift = 0;
     stc_trial_p0 = -1;
     stc_trial_hreset = 0;
     stc_trial_hit_taken = false;

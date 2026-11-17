@@ -179,6 +179,30 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
     (E) is Phillip's own follow-ups.
   - A build from before this reads goal 6 as free play (practice.c's
     `PRACTICE_GOAL_COUNT`), so zekku only sends it to an ISO that has it.
+  - An attempt whose opening hit is not on you 3 frames after the takeover
+    is not judged: "Not judged - the hit missed", red, never counted. The
+    hit lands on the takeover's frame in the real game; when it does not,
+    the lead-in went another way (tm_replay's savestate is not every bit of
+    the game's state - a fighter mid-aerial can come out of it a few frames
+    off), and a hands-off attempt used to pass it as "GREAT! Not hit".
+  - zekku only offers goal 6 where its simulator, playing the moment with
+    your controller at rest and the opponent's real follow-up under this
+    file's rules (D and H included), gets a MISS.
+- **H. The CPU's recording re-timed to your hits** (2026-11-17; the idea is
+  Petey's - 0xburn's - opponent timing buffer in his Combo Coach for TM-CE,
+  no code of it used). A hit of yours on the CPU more than 3 and up to 8
+  frames (`TRIAL_RETIME`) off a real one it has not had is that hit: from
+  then on the CPU plays its recording that much later or earlier
+  (`Trials_CPUShift`, read by Record_Update's playback), so its DI, SDI,
+  tech and everything after come on your hit, not on the real game's
+  frame - a retried punish meets their real reactions to your timing. The
+  hits on you are compared on the CPU's shifted frame too, and a real hit
+  on the CPU counts as missed only 8 frames after it. Within 3 frames
+  nothing shifts, so a replay of the real game stays the real game; further
+  off than 8 the attempt has gone its own way (D). zekku's end-to-end test
+  plays your real inputs 4 frames late: the second hit landed 6 late and
+  the CPU stayed on its recording, where the build before left it 3 frames
+  after the real hit's frame.
 - **Practice file version 6** (`PracticeTrialGoal` in practice.h): a table of
   what each Trial is, by its name, at 0x84 - the moment's kind for the card,
   the goal, Greats to clear it, the CPU slot of Phillip's line, the DI, the
