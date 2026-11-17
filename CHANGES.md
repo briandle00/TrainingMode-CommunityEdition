@@ -136,6 +136,14 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
   CPU Counter path (`stc_playback_cancelled_cpu`), the Lab's CPU with its
   counter actions and recovery - instead of pressing the real game's buttons
   at nothing. Watches never leave the recording.
+  A hit, for this, is what zekku's list of the real game's hits is: a rise in
+  that fighter's percent of more than half a percent from the frame before,
+  while being hit (hitlag, a damage state, held or thrown) - not a new hitlag
+  attack instance, which a pummel or a throw never puts on the one held (the
+  first build left a grab's recording at its first pummel, and a hands-off
+  attempt got out of a grab the real game was thrown out of). A rise only
+  counts from the recording's frame just before, so a savestate's load is
+  never one.
 - **E. Phillip's options as the next tier.** A tiered Trial (the goal's flag,
   with the Trial's slot chances in the version 5 table) plays CPU slot 1,
   their real game, until it is cleared; from then on each attempt picks one of

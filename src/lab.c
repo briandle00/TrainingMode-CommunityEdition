@@ -6263,7 +6263,18 @@ static int stc_trial_lead_takeover = -1; // Playback Takeover as it was before a
 static int stc_trial_departed = false;
 static u8 stc_trial_cpu_met = 0;        // the real game's hits on the CPU seen so far, a bit each
 static u8 stc_trial_hmn_met = 0;        // ...and on the human
-static s16 stc_trial_hmn_hit = -1;      // the human's last hit taken (its attack instance)
+// A hit, for this, is what zekku's list of the real game's hits is: a rise
+// in that player's percent (more than half a percent) from one frame to the
+// next - here while being hit (in hitlag, a damage state, held or thrown),
+// so the percents a savestate's load puts in are never one. A pummel or a
+// throw puts no hitlag on the one held (IsHitlagVictim never saw it), so a
+// grab's real hits never came and the CPU left the recording at its first
+// pummel: let go, then nothing - doing nothing got out of a grab the real
+// game was thrown out of.
+static float stc_trial_hmn_pct = -1;    // the human's percent on the frame before; -1 none yet
+static float stc_trial_cpu_pct = -1;    // ...and the CPU's
+static int stc_trial_pct_t = -1;        // the recording's frame they are from
+#define TRIAL_HIT_RISE 0.5f
 static void Trials_HUDBuild(void);
 static void Trials_Copy(char *dst, const char *src, int size);
 static int Trials_Tier2(void);
@@ -6689,17 +6700,31 @@ static int Trials_Off(const u16 *real, u8 *met, int t, int hit)
 
 // the attempt against the real game's timeline, every frame: once it departs,
 // the CPU is the Lab's
-static void Trials_Departure(GOBJ *hmn, FighterData *hmn_data, int cpu_hit)
+static int Trials_BeingHit(GOBJ *g, FighterData *d)
 {
+    int s = d->state_id;
+    return IsHitlagVictim(g) || Trials_Stunned(s) || (ASID_THROWNF <= s && s <= ASID_THROWNLWWOMEN);
+}
+
+static void Trials_Departure(GOBJ *hmn, FighterData *hmn_data, GOBJ *cpu, FighterData *cpu_data)
+{
+    // (each frame's percents, whatever happens below: the next frame's rise is
+    // from these; a rise counts only from the frame just before, so a
+    // savestate's load - the percents jumping from the Lab's own match to the
+    // moment's - is never a hit)
+    int t = Record_GetCurrFrame();
+    float hp = hmn_data->dmg.percent, cp = cpu_data->dmg.percent;
+    int next = stc_trial_pct_t >= 0 && t == stc_trial_pct_t + 1;
+    int hmn_hit = next && stc_trial_hmn_pct >= 0 && hp > stc_trial_hmn_pct + TRIAL_HIT_RISE
+        && Trials_BeingHit(hmn, hmn_data);
+    int cpu_hit = next && stc_trial_cpu_pct >= 0 && cp > stc_trial_cpu_pct + TRIAL_HIT_RISE
+        && Trials_BeingHit(cpu, cpu_data);
+    stc_trial_hmn_pct = hp;
+    stc_trial_cpu_pct = cp;
+    stc_trial_pct_t = t;
     if (stc_trial_departed || !stc_trial_has_goal || !(stc_trial_goal.flags & TRIAL_GOAL_TIMELINE)
             || !stc_trial_attempting || stc_trial_watching != TRIAL_WATCH_NONE)
         return;
-    int hmn_hit = false;
-    if (IsHitlagVictim(hmn) && hmn_data->dmg.atk_instance_hurtby != stc_trial_hmn_hit) {
-        stc_trial_hmn_hit = hmn_data->dmg.atk_instance_hurtby;
-        hmn_hit = true;
-    }
-    int t = Record_GetCurrFrame();
     int off = Trials_Off(stc_trial_goal.cpu_hits, &stc_trial_cpu_met, t, cpu_hit);
     off |= Trials_Off(stc_trial_goal.hmn_hits, &stc_trial_hmn_met, t, hmn_hit);
     if (off) {
@@ -7333,6 +7358,10 @@ static void Trials_AttemptStart(void)
     stc_trial_ready = false;
     stc_trial_attempting = true;
     LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_NONE;
+    // (a hit is a percent rise from the attempt's own frames: never from the
+    // percents before the moment's savestate was first loaded)
+    stc_trial_hmn_pct = stc_trial_cpu_pct = -1;
+    stc_trial_pct_t = -1;
     // G: a lead-in plays your own real game, nothing taking it over, until
     // the opening hit (Trials_Think hands the controller over)
     stc_trial_handed = false;
@@ -7440,7 +7469,8 @@ void Trials_OnRestore(void)
     stc_trial_hmn_lasthit = -1;
     stc_trial_departed = false;
     stc_trial_cpu_met = stc_trial_hmn_met = 0;
-    stc_trial_hmn_hit = -1;
+    stc_trial_hmn_pct = stc_trial_cpu_pct = -1;
+    stc_trial_pct_t = -1;
     stc_trial_p0 = -1;
     stc_trial_hreset = 0;
     stc_trial_hit_taken = false;
@@ -7770,7 +7800,7 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     stc_trial_grabbed = grabbed;
     int hit_any = landed;
     if (stc_trial_mode == TRIAL_TRY)
-        Trials_Departure(hmn, hmn_data, hit_any);
+        Trials_Departure(hmn, hmn_data, cpu, cpu_data);
     // what the move the moment started in lands is the real game's
     if (inherited)
         landed = false;
