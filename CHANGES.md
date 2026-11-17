@@ -203,6 +203,27 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
   plays your real inputs 4 frames late: the second hit landed 6 late and
   the CPU stayed on its recording, where the build before left it 3 frames
   after the real hit's frame.
+- **I. Fair attempts** (practice-loop-fair, 2026-11-17).
+  - A lead-in on every judged goal: zekku sends one (about half a second,
+    30 frames) for a punish of yours too, and the controller is yours on the
+    moment's frame; the move you are in then is the real game's.
+  - The lead-in is checked against the real game's hits, whatever CPU slot
+    plays: a hit it did not have before the handover is "No result - extra
+    hit", one of its hits up to the handover that does not come within 3
+    frames is "No result - the hit missed"; neither is counted.
+  - The frame a load runs before Ready holds the game reads the recording's
+    first input on both sides (it had none: a controller at rest, then a
+    fresh press on the next frame - a shield held with the stick down became
+    a spot dodge and every attempt after the first was "No result"), and
+    your side stays on its recording through Ready.
+  - Hits goal: a CPU that dies counts only when you caused it (a hit of
+    yours, or you holding the ledge): "MISS - they fell on their own".
+  - D and H (departure, re-timing) only after the handover and only while
+    the CPU plays slot 1: with one of Phillip's options (slots 2-6) the
+    CPU's hits are that run's, and leaving it cut the option short.
+  - Words: "Survive", "Take under 24%", "MISS - took 30% (goal: under
+    24%)". The panel's rows are 40 characters (80 bytes a row) so the
+    longest result fits.
 - **Practice file version 6** (`PracticeTrialGoal` in practice.h): a table of
   what each Trial is, by its name, at 0x84 - the moment's kind for the card,
   the goal, Greats to clear it, the CPU slot of Phillip's line, the DI, the

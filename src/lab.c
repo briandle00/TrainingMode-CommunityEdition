@@ -5289,6 +5289,8 @@ static void Record_ClampPad(s8 *store_x, s8 *store_y, s8 prev_raw_x, s8 prev_raw
 }
 
 // assumes rec_mode_cpu
+static int Trials_LeadHolds(void);
+
 void Record_Update(int ply, RecInputData *input_data, RecInputData *rerecord_input_data, int rec_mode)
 {
     GOBJ *fighter = Fighter_GetGObj(ply);
@@ -5388,6 +5390,13 @@ void Record_Update(int ply, RecInputData *input_data, RecInputData *rerecord_inp
                 return;
             // the CPU's recording re-timed to your hits in a Trial (Trials_CPUShift)
             int play_frame = curr_frame - (ply == 1 ? Trials_CPUShift() : 0);
+            // I: the frame a load runs before Ready holds the game has no
+            // input of its own (play_frame 0): the controller at rest there
+            // was a fresh press on the next frame (a shield held with the
+            // stick down became a spot dodge) and a lead-in that went another
+            // way. A Trial's lead-in holds the recording's first input there.
+            if (play_frame == 0 && rec_start <= 0 && input_data->num > 0 && Trials_LeadHolds())
+                play_frame = 1;
             // ensure we have an input for this frame
             if (play_frame < 1 || play_frame < rec_start || (play_frame - rec_start) > (input_data->num))
                 return;
@@ -6132,7 +6141,7 @@ static float stc_trial_knee_y = 0;      // the height on the last jumpsquat fram
 static int stc_trial_fastfall = false;  // fastfalling on the last frame
 
 #define TRIAL_HUD_ROWS 6         // moves shown at once (the panel's height)
-#define TRIAL_HUD_TEXT 32
+#define TRIAL_HUD_TEXT 40          // (a result as long as "MISS - took 100% (goal: under 99%)")
 static GOBJ *stc_trial_hud = NULL;
 // a row of the panel: its label (grey) over its info (black). One array of
 // them, so what the panel says can be read back out of RAM in one place (the
@@ -6176,7 +6185,8 @@ static int stc_trial_chances_set = false; // the Lab's CPU slot chances are ours
 #define TRIAL_GOAL_TIERED 0x01
 #define TRIAL_GOAL_PUNISH 0x02
 #define TRIAL_GOAL_LOST 0x08
-#define TRIAL_VOID_TEXT "Not judged - the hit missed"
+#define TRIAL_VOID_TEXT "No result - the hit missed"
+#define TRIAL_VOID_EXTRA "No result - extra hit"
 typedef struct TrialGoal
 {
     char trial[32];
@@ -6253,6 +6263,18 @@ static int stc_trial_hreset = 0;        // the punish on you's reset counter, as
 static int stc_trial_hit_taken = false; // a hit has landed on you since you took over
 static int stc_trial_handed = false;    // the lead-in is over: the controller is yours
 static int stc_trial_lead_takeover = -1; // Playback Takeover as it was before a lead-in; -1 none kept
+// I. A lead-in on every judged goal (zekku sends one for a punish of yours
+// too): half a second of your real game before the moment, the controller
+// yours on the moment's frame. What the lead-in plays is checked against the
+// real game's hits, whatever CPU slot is playing (Phillip's runs are the
+// real game up to the moment): a hit the real game did not have before the
+// handover, or one of its hits up to the handover that did not come (3
+// frames either side), and the attempt is not judged - a hands-off attempt
+// whose setup went another way is never a pass.
+static u8 stc_trial_lead_cpu_met = 0;   // the real game's hits up to the handover seen, a bit each
+static u8 stc_trial_lead_hmn_met = 0;
+static int stc_trial_lead_hit_t = -1;   // the lead-in's last hit on the CPU, its frame (-1 none)
+static int stc_trial_judging = false;   // a judged goal has had its first frame after the handover
 
 // D. A CPU that stops pretending: the CPU plays the opponent's real inputs
 // until the attempt goes another way than the real game - a hit on either of
@@ -6524,7 +6546,15 @@ static int Trials_Judged(void)
 // G: frames of your own real game before you take over (0: none)
 static int Trials_Lead(void)
 {
-    return stc_trial_has_goal && stc_trial_goal.goal == TRIAL_GOAL_ESCAPE ? stc_trial_goal.lead : 0;
+    // (I: every judged goal; zekku sends none for one it starts on the moment)
+    return Trials_Judged() ? stc_trial_goal.lead : 0;
+}
+
+// I: a Trial of yours with a lead-in (Record_Update: the load's frame plays
+// the recording's first input)
+static int Trials_LeadHolds(void)
+{
+    return stc_trial_mode == TRIAL_TRY && !stc_trial_learning && Trials_Lead() > 0;
 }
 
 // G: the punish on you is over, or its time is up, with you alive: how it went
@@ -6544,7 +6574,7 @@ static void Trials_EscapeVerdict(FighterData *hmn_data, int over)
         sprintf(say, "GREAT! Took only %d%%", taken);
         Trials_Result(true, say);
     } else {
-        sprintf(say, "MISS - took %d%% (need <%d%%)", taken, stc_trial_goal.n);
+        sprintf(say, "MISS - took %d%% (goal: under %d%%)", taken, stc_trial_goal.n);
         Trials_Result(false, say);
     }
 }
@@ -6586,8 +6616,14 @@ static void Trials_Judge(FighterData *hmn_data, GOBJ *hmn, FighterData *cpu_data
             stc_trial_hits++;
             Trials_HUDBuild();
         }
+        // the ledge is yours too: a ledge-hog takes a stock with no hit
+        if (hmn_data->state_id == ASID_CLIFFCATCH || hmn_data->state_id == ASID_CLIFFWAIT)
+            stc_trial_own = true;
         if (dead) {
-            Trials_Result(true, "GREAT! Stock taken");   // better than more hits
+            // better than more hits, when it was yours: a CPU that falls with
+            // nothing of yours on it is no more a pass than in the stock goal
+            Trials_Result(stc_trial_own, stc_trial_own ? "GREAT! Stock taken"
+                                                       : "MISS - they fell on their own");
         } else if (stc_trial_hits >= stc_trial_goal.n) {
             sprintf(say, "GREAT! %d hits", stc_trial_hits);
             Trials_Result(true, say);
@@ -6778,6 +6814,36 @@ static int Trials_BeingHit(GOBJ *g, FighterData *d)
     return IsHitlagVictim(g) || Trials_Stunned(s) || (ASID_THROWNF <= s && s <= ASID_THROWNLWWOMEN);
 }
 
+// I: a hit this frame of the lead-in (or its opening's window) against the
+// real game's: marks the one it is (3 frames either side); true when it is
+// none of them
+static int Trials_LeadHit(const u16 *real, u8 *met, int t, int hit)
+{
+    if (!hit)
+        return false;
+    for (int i = 0; i < 8; i++) {
+        if (real[i] == 0xFFFF || (*met & (1 << i)))
+            continue;
+        int d = t - (int)real[i];
+        if (d >= -TRIAL_HIT_SLACK && d <= TRIAL_HIT_SLACK) {
+            *met |= 1 << i;
+            return false;
+        }
+    }
+    return true;
+}
+
+// I: one of the real game's hits up to the handover (the opening hit on its
+// frame too) that has not come 3 frames after it
+static int Trials_LeadMissed(const u16 *real, u8 met, int t, int lead)
+{
+    for (int i = 0; i < 8; i++)
+        if (real[i] != 0xFFFF && (int)real[i] <= lead && !(met & (1 << i))
+                && t - (int)real[i] > TRIAL_HIT_SLACK)
+            return true;
+    return false;
+}
+
 static void Trials_Departure(GOBJ *hmn, FighterData *hmn_data, GOBJ *cpu, FighterData *cpu_data)
 {
     // (each frame's percents, whatever happens below: the next frame's rise is
@@ -6794,9 +6860,39 @@ static void Trials_Departure(GOBJ *hmn, FighterData *hmn_data, GOBJ *cpu, Fighte
     stc_trial_hmn_pct = hp;
     stc_trial_cpu_pct = cp;
     stc_trial_pct_t = t;
-    if (stc_trial_departed || !stc_trial_has_goal || !(stc_trial_goal.flags & TRIAL_GOAL_TIMELINE)
+    if (!stc_trial_has_goal || !(stc_trial_goal.flags & TRIAL_GOAL_TIMELINE)
             || !stc_trial_attempting || stc_trial_watching != TRIAL_WATCH_NONE)
         return;
+    // I: the lead-in, every slot - your real game until the handover, then
+    // the window its opening hit may come in
+    int lead = Trials_Lead();
+    if (lead > 0 && t <= lead + TRIAL_HIT_SLACK + 1) {
+        int extra = Trials_LeadHit(stc_trial_goal.cpu_hits, &stc_trial_lead_cpu_met, t, cpu_hit)
+            | Trials_LeadHit(stc_trial_goal.hmn_hits, &stc_trial_lead_hmn_met, t, hmn_hit);
+        if (extra && t < lead) {
+            Trials_Void(TRIAL_VOID_EXTRA);
+            return;
+        }
+        if (Trials_LeadMissed(stc_trial_goal.cpu_hits, stc_trial_lead_cpu_met, t, lead)
+                || Trials_LeadMissed(stc_trial_goal.hmn_hits, stc_trial_lead_hmn_met, t, lead)) {
+            Trials_Void(TRIAL_VOID_TEXT);
+            return;
+        }
+    }
+    // D and H against the real game's timeline: only after the handover (the
+    // lead-in is the real game, played as it was), and only while the CPU
+    // plays slot 1, the real game's recording - with one of Phillip's options
+    // (slots 2-6) the CPU's hits are that run's, and the first difference
+    // from the real game made it "depart" and become the Lab's CPU, cutting
+    // the option short
+    if (stc_trial_departed || !stc_trial_handed || Record_GetSlot(1) != 0) {
+        if (!stc_trial_handed) {
+            // (the hits the lead-in had are the real game's: met)
+            stc_trial_cpu_met = stc_trial_lead_cpu_met;
+            stc_trial_hmn_met = stc_trial_lead_hmn_met;
+        }
+        return;
+    }
     // (a real hit on the CPU is missed only TRIAL_RETIME frames after it: a
     // hit of yours that late is still that one, re-timed)
     int tc = Trials_Retime(t, cpu_hit);
@@ -6906,9 +7002,9 @@ static void Trials_GoalText(char *out, int size)
     case TRIAL_GOAL_DI: sprintf(out, "DI it away"); break;
     case TRIAL_GOAL_ESCAPE:
         if (stc_trial_goal.flags & TRIAL_GOAL_LOST)
-            sprintf(out, "Survive it");
+            sprintf(out, "Survive");
         else
-            sprintf(out, "Take less than %d%%", stc_trial_goal.n);
+            sprintf(out, "Take under %d%%", stc_trial_goal.n);
         break;
     }
 }
@@ -7426,6 +7522,24 @@ static void Trials_Go(int delta)
 void Trials_Next(GOBJ *menu_gobj) { Trials_Go(1); }
 void Trials_Prev(GOBJ *menu_gobj) { Trials_Go(-1); }
 
+// G/I: your side plays its recording, nothing taking it over - the lead-in,
+// and Ready before it. Set before the moment starts over and kept through
+// Ready: the frame the savestate's load runs reads your fighter's controller,
+// and your own one there (the stick at rest) instead of the recording's made
+// the first frame of the lead-in a fresh stick press - a shield held with the
+// stick down became a spot dodge, the real game's hit never came, and every
+// attempt after the first was "No result - the hit missed"
+static void Trials_LeadArm(void)
+{
+    if (stc_trial_lead_takeover < 0)
+        stc_trial_lead_takeover = LabOptions_Record[OPTREC_TAKEOVER].val;
+    LabOptions_Record[OPTREC_TAKEOVER].val = TAKEOVER_NONE;
+    LabOptions_Record[OPTREC_HMNMODE].val = RECMODE_HMN_PLAYBACK;
+    LabOptions_Record[OPTREC_HMNSLOT].val = 1;
+    stc_playback_cancelled_hmn = false;
+    Record_ChangeMode_Common();
+}
+
 // an attempt of yours from Ready: the Trial judges its end itself (the
 // result stays up before the moment starts over), so no auto restore
 static void Trials_AttemptStart(void)
@@ -7438,18 +7552,14 @@ static void Trials_AttemptStart(void)
     stc_trial_hmn_pct = stc_trial_cpu_pct = -1;
     stc_trial_pct_t = -1;
     stc_trial_cpu_shift = 0;
+    stc_trial_lead_cpu_met = stc_trial_lead_hmn_met = 0;
+    stc_trial_lead_hit_t = -1;
+    stc_trial_judging = false;
     // G: a lead-in plays your own real game, nothing taking it over, until
     // the opening hit (Trials_Think hands the controller over)
     stc_trial_handed = false;
-    if (Trials_Lead() > 0) {
-        if (stc_trial_lead_takeover < 0)
-            stc_trial_lead_takeover = LabOptions_Record[OPTREC_TAKEOVER].val;
-        LabOptions_Record[OPTREC_TAKEOVER].val = TAKEOVER_NONE;
-        LabOptions_Record[OPTREC_HMNMODE].val = RECMODE_HMN_PLAYBACK;
-        LabOptions_Record[OPTREC_HMNSLOT].val = 1;
-        stc_playback_cancelled_hmn = false;
-        Record_ChangeMode_Common();
-    }
+    if (Trials_Lead() > 0)
+        Trials_LeadArm();
     Trials_HUDBuild();
 }
 
@@ -7552,6 +7662,9 @@ void Trials_OnRestore(void)
     stc_trial_hreset = 0;
     stc_trial_hit_taken = false;
     stc_trial_handed = false;
+    stc_trial_lead_cpu_met = stc_trial_lead_hmn_met = 0;
+    stc_trial_lead_hit_t = -1;
+    stc_trial_judging = false;
     Trials_LeadEnd();
     // the demo's loop counts only when it played through by itself
     ran = ran && !stc_trial_cut;
@@ -7591,6 +7704,9 @@ void Trials_OnRestore(void)
         stc_trial_attempting = false;
         // a watch from Ready ends where its recordings do
         LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_PLAYBACK_END;
+        // I: Ready before a lead-in plays your recording already
+        if (Trials_Lead() > 0)
+            Trials_LeadArm();
     } else {
         stc_trial_ready = false;
     }
@@ -7808,8 +7924,14 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
                     && LabOptions_Trials[OPTTRIAL_ONSUCCESS].val == TRIAL_SUCCESS_NEXT
                     && stc_trials_cur >= 0 && stc_trials_cur + 1 < stc_trials_n)
                 Trials_Go(1);
-            else
+            else {
+                // I: your side on its recording from the load on (Trials_LeadArm)
+                if (Trials_Lead() > 0) {
+                    Trials_LeadArm();
+                    hmn_data->pad_index = stc_null_controller;
+                }
                 Record_LoadSavestate(rec_state);
+            }
         }
         return;
     }
@@ -7832,6 +7954,9 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
         stc_trial_handed = true;
         if (Trials_Lead() > 0) {
             stc_playback_cancelled_hmn = true;
+            // I: the move you are in at the handover is the real game's (its
+            // hits are not yours), as the move a moment starts in always was
+            stc_trial_inherit = -2;
             Trials_HUDBuild();
         }
     }
@@ -7878,6 +8003,10 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     int hit_any = landed;
     if (stc_trial_mode == TRIAL_TRY)
         Trials_Departure(hmn, hmn_data, cpu, cpu_data);
+    // I: a hit on the CPU in the lead-in (its frame: the opening hit of a
+    // punish of yours may land a frame or two before the handover)
+    if (hit_any && !stc_trial_handed)
+        stc_trial_lead_hit_t = Record_GetCurrFrame();
     // what the move the moment started in lands is the real game's
     if (inherited)
         landed = false;
@@ -7885,9 +8014,17 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
 
     // a B goal: judged on what happens, every frame of an attempt
     if (Trials_Judged()) {
+        // (I: from the handover - the lead-in is your real game's)
         if (stc_trial_mode == TRIAL_TRY && stc_trial_attempting
-                && stc_trial_watching == TRIAL_WATCH_NONE)
+                && stc_trial_watching == TRIAL_WATCH_NONE && stc_trial_handed) {
+            // the opening hit of a punish of yours, landed just before the
+            // handover, is its first hit, as when the moment starts on it
+            if (!stc_trial_judging && Trials_Lead() > 0 && !hit_any && stc_trial_lead_hit_t >= 0
+                    && stc_trial_lead_hit_t >= Trials_Lead() - TRIAL_HIT_SLACK)
+                hit_any = true;
+            stc_trial_judging = true;
             Trials_Judge(hmn_data, hmn, cpu_data, hit_any, landed);
+        }
         return;
     }
 
@@ -7927,6 +8064,8 @@ void Trials_ChangeMode(GOBJ *menu_gobj, int value)
     stc_trial_mode = value;
     if (value == TRIAL_OFF) {
         Trials_HUDShow(false);
+        // (a lead-in's Ready kept your side on its recording: the Lab's again)
+        Trials_LeadEnd();
         // the Lab as a Trial leaves it: CPU slot 1, the slots' own chances
         if (stc_trial_chances_set)
             LabOptions_Record[OPTREC_CPUSLOT].val = 1;
