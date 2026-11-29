@@ -6052,7 +6052,7 @@ void Record_LoadSavestate(Savestate_v1 *savestate) {
 // too, so D-pad Left (the player's Load State) is the moment's start until the
 // player saves another with D-pad Right. The D-pad left and right are the
 // Lab's, as the player set them in Controls: the other moments of a set are in
-// the menu (Moments > Previous Moment / Next Moment).
+// the menu (Moments > Moment, left and right).
 
 #define TRIAL_MAX 16
 #define TRIAL_SET_MAX 64
@@ -6347,9 +6347,12 @@ int Trials_Kept(void) { return stc_trial_mode == TRIAL_TRY && stc_trial_keep; }
 static int stc_trial_ddown_taken = false;   // D-Down was Reset this frame (Trials_KeptThink)
 // D-Down is Trials' on this frame: Event_Update leaves frame advance alone
 // whether it runs before or after Trials_Think
+// (the Ready card's D-Down is Watch your game: Trials_PauseCheck sets the flag
+// when it starts the watch, and the card being up covers a frame on which this
+// is asked before that check)
 int Trials_TakesDDown(void)
 {
-    int taken = Trials_Kept() || stc_trial_ddown_taken;
+    int taken = Trials_Kept() || stc_trial_ddown_taken || Trials_CardUp();
     stc_trial_ddown_taken = false;
     return taken;
 }
@@ -7653,8 +7656,14 @@ static void Trials_Go(int delta)
     Lab_Exit(0);
 }
 
-void Trials_Next(GOBJ *menu_gobj) { Trials_Go(1); }
-void Trials_Prev(GOBJ *menu_gobj) { Trials_Go(-1); }
+// the menu's Moment row moved left or right: that moment of the set (a row
+// that didn't move it - the end of the set - is put back as it was by
+// Lab_UpdateOptionAvailability)
+void Trials_ChangeMoment(GOBJ *menu_gobj, int value)
+{
+    if (stc_trials_cur >= 0 && value - 1 != stc_trials_cur)
+        Trials_Go(value - 1 - stc_trials_cur);
+}
 
 // G/I: your side plays its recording, nothing taking it over - the lead-in,
 // and Ready before it. Set before the moment starts over and kept through
@@ -7739,6 +7748,7 @@ int Trials_PauseCheck(int paused, HSD_Pad *pad)
         return 1;
     }
     if (pad->down & HSD_BUTTON_DPAD_DOWN) {
+        stc_trial_ddown_taken = true;       // (not also the player's Frame Advance)
         Trials_WatchStart(TRIAL_WATCH_REAL);
         Trials_HUDBuild();
         return 1;
@@ -9847,10 +9857,14 @@ void Event_Init(GOBJ *gobj)
 // closing and reopening the menu.
 static void Lab_UpdateOptionAvailability(void)
 {
-    // Moments: Previous Moment and Next Moment (the menu's last two) only for a
-    // set of more than one; a single moment, or none, ends at Restart
+    // Moments: the Moment row (the menu's last) only for a set of more than
+    // one, saying which it is ("2/5"); a single moment, or none, ends at Restart
     EventMenu *moments = &LabMenu_Trials;
-    moments->option_num = stc_trials_n > 1 ? OPTTRIAL_COUNT : OPTTRIAL_PREV;
+    moments->option_num = stc_trials_n > 1 ? OPTTRIAL_COUNT : OPTTRIAL_MOMENT;
+    EventOption *row = &LabOptions_Trials[OPTTRIAL_MOMENT];
+    row->value_num = stc_trials_n > 1 ? stc_trials_n : 1;
+    row->val = stc_trials_cur >= 0 && stc_trials_cur < row->value_num ? stc_trials_cur + 1 : 1;
+    sprintf(stc_trial_moment_format, "%%d/%d", row->value_num);
     if (moments->cursor + moments->scroll >= moments->option_num) {
         moments->scroll = 0;
         moments->cursor = moments->option_num - 1;
@@ -9943,8 +9957,10 @@ void Event_Think_LabState_Normal(GOBJ *event) {
     else
     {
         int place_cpu_mask = 0;
-        // (in Trials D-Down is Watch your game, on the Ready screen)
-        if (LabOptions_Controls[OPTCTRL_DPAD_DOWN].val == DPAD_D_PLACE_CPU && !Trials_On())
+        // (a moment's D-Down is Watch your game only on the Ready card, where
+        // the game is held and this never runs; playing on after a result,
+        // Keep Going, has it as Reset)
+        if (LabOptions_Controls[OPTCTRL_DPAD_DOWN].val == DPAD_D_PLACE_CPU && !Trials_Kept())
             place_cpu_mask = HSD_BUTTON_DPAD_DOWN;
     
         if (pad->held & place_cpu_mask)

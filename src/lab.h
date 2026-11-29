@@ -3813,8 +3813,9 @@ static EventMenu LabMenu_Record = {
 // On screen the menu and the card say Moments: what zekku sends is a moment of
 // a game, judged or not. The D-pad is the player's own, as in the Lab (Controls:
 // D-pad Left loads the state, Right saves one): Restart and the other moments of
-// a set are here, the other moments only when the set has more than one
-// (Lab_UpdateOptionAvailability shows Previous and Next, the menu's last two).
+// a set are here - one row, "Moment 2/5", that left and right change as the
+// Lab's value rows do, shown only when the set has more than one moment
+// (Lab_UpdateOptionAvailability: the menu's last row).
 
 enum lab_trials_option
 {
@@ -3823,8 +3824,7 @@ enum lab_trials_option
     OPTTRIAL_AFTER,
     OPTTRIAL_ATTEMPTS,
     OPTTRIAL_RESTART,
-    OPTTRIAL_PREV,
-    OPTTRIAL_NEXT,
+    OPTTRIAL_MOMENT,
 
     OPTTRIAL_COUNT
 };
@@ -3872,8 +3872,10 @@ int Trials_Kept(void);
 int Trials_TakesDDown(void);
 void Trials_Restart(GOBJ *menu_gobj);
 void Trials_PlayerLoad(void);
-void Trials_Next(GOBJ *menu_gobj);
-void Trials_Prev(GOBJ *menu_gobj);
+void Trials_ChangeMoment(GOBJ *menu_gobj, int value);
+// the Moment row's value, "2/5": the set's size is written in when the card is
+// read (Lab_UpdateOptionAvailability)
+static char stc_trial_moment_format[16] = "%d";
 void Trials_Think(GOBJ *hmn, GOBJ *cpu);
 void Trials_OnRestore(void);
 void Trials_OnMemcardLoad(int slot, int file_no);
@@ -3931,16 +3933,14 @@ static EventOption LabOptions_Trials[OPTTRIAL_COUNT] = {
         .OnSelect = Trials_Restart,
     },
     {
-        .kind = OPTKIND_FUNC,
-        .name = "Previous Moment",
-        .desc = {"The previous moment of the set."},
-        .OnSelect = Trials_Prev,
-    },
-    {
-        .kind = OPTKIND_FUNC,
-        .name = "Next Moment",
-        .desc = {"The next moment of the set."},
-        .OnSelect = Trials_Next,
+        .kind = OPTKIND_INT,
+        .name = "Moment",
+        .desc = {"Left/Right: the other moments of the set."},
+        .format = stc_trial_moment_format,
+        .value_min = 1,
+        .value_num = 1,
+        .val = 1,
+        .OnChange = Trials_ChangeMoment,
     },
 };
 
