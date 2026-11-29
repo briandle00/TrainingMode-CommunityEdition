@@ -7180,7 +7180,12 @@ static int Trials_ReadyRows(void)
         n++;
     }
     // (D-Left/Right are the Lab's Load / Save State; the other moments of a
-    // set are in the menu)
+    // set are in the menu: Start opens it)
+    if (stc_trials_n > 1) {
+        sprintf(r[n].label, "Start:");
+        sprintf(r[n].info, "Other Moments");
+        n++;
+    }
     return n;
 }
 
