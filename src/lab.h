@@ -928,9 +928,9 @@ static EventOption LabOptions_Main[OPTLAB_COUNT] = {
     {
         .kind = OPTKIND_MENU,
         .menu = &LabMenu_Trials,
-        .name = "Trials",
-        .desc = {"Watch a recorded moment played out, then",
-                 "land the same moves in the same order."},
+        .name = "Moments",
+        .desc = {"A moment from zekku: how it plays,",
+                 "Restart, and the others of a set."},
     },
     {
         .kind = OPTKIND_MENU,
@@ -3809,6 +3809,12 @@ static EventMenu LabMenu_Record = {
 // moves the human side lands in it become the checklist. Try It gives you the
 // human side against the CPU's recording, and ticks the checklist off as the
 // same moves land in the same order (other hits in between are fine).
+//
+// On screen the menu and the card say Moments: what zekku sends is a moment of
+// a game, judged or not. The D-pad is the player's own, as in the Lab (Controls:
+// D-pad Left loads the state, Right saves one): Restart and the other moments of
+// a set are here, the other moments only when the set has more than one
+// (Lab_UpdateOptionAvailability shows Previous and Next, the menu's last two).
 
 enum lab_trials_option
 {
@@ -3816,9 +3822,9 @@ enum lab_trials_option
     OPTTRIAL_ONSUCCESS,
     OPTTRIAL_AFTER,
     OPTTRIAL_ATTEMPTS,
-    OPTTRIAL_NEXT,
-    OPTTRIAL_PREV,
     OPTTRIAL_RESTART,
+    OPTTRIAL_PREV,
+    OPTTRIAL_NEXT,
 
     OPTTRIAL_COUNT
 };
@@ -3854,7 +3860,7 @@ enum lab_trial_mode
 };
 
 static const char *LabValues_TrialMode[] = {"Off", "Watch Demo", "Try It"};
-static const char *LabValues_TrialOnSuccess[] = {"Repeat", "Next Trial"};
+static const char *LabValues_TrialOnSuccess[] = {"Repeat", "Next Moment"};
 static const char *LabValues_TrialAfter[] = {"Reset", "Keep Going"};
 static const char *LabValues_TrialAttempts[] = {"Practice", "Scored"};
 
@@ -3865,6 +3871,7 @@ int Trials_CountsChases(void);
 int Trials_Kept(void);
 int Trials_TakesDDown(void);
 void Trials_Restart(GOBJ *menu_gobj);
+void Trials_PlayerLoad(void);
 void Trials_Next(GOBJ *menu_gobj);
 void Trials_Prev(GOBJ *menu_gobj);
 void Trials_Think(GOBJ *hmn, GOBJ *cpu);
@@ -3880,11 +3887,10 @@ int Trials_PauseCheck(int paused, HSD_Pad *pad);
 static EventOption LabOptions_Trials[OPTTRIAL_COUNT] = {
     {
         .kind = OPTKIND_STRING,
-        .name = "Trial",
+        .name = "Mode",
         .desc = {"Watch Demo: both recordings play, looping.",
-                 "Try It: the demo plays once, then you play",
-                 "against the CPU's recording, on repeat.",
-                 "D-Pad Left/Right: previous/next trial."},
+                 "Try It: you play against the CPU's",
+                 "recording, from the start, on repeat."},
         .values = LabValues_TrialMode,
         .value_num = countof(LabValues_TrialMode),
         .OnChange = Trials_ChangeMode,
@@ -3893,7 +3899,7 @@ static EventOption LabOptions_Trials[OPTTRIAL_COUNT] = {
         .kind = OPTKIND_STRING,
         .name = "On Success",
         .desc = {"Repeat: go again from the start.",
-                 "Next Trial: move on to the next one."},
+                 "Next Moment: move on to the next one."},
         .values = LabValues_TrialOnSuccess,
         .value_num = countof(LabValues_TrialOnSuccess),
     },
@@ -3920,26 +3926,26 @@ static EventOption LabOptions_Trials[OPTTRIAL_COUNT] = {
     },
     {
         .kind = OPTKIND_FUNC,
-        .name = "Next Trial",
-        .desc = {"The next zekku trial on the memory card."},
-        .OnSelect = Trials_Next,
-    },
-    {
-        .kind = OPTKIND_FUNC,
-        .name = "Previous Trial",
-        .desc = {"The previous zekku trial on the memory card."},
-        .OnSelect = Trials_Prev,
-    },
-    {
-        .kind = OPTKIND_FUNC,
         .name = "Restart",
         .desc = {"Back to the start of the moment."},
         .OnSelect = Trials_Restart,
     },
+    {
+        .kind = OPTKIND_FUNC,
+        .name = "Previous Moment",
+        .desc = {"The previous moment of the set."},
+        .OnSelect = Trials_Prev,
+    },
+    {
+        .kind = OPTKIND_FUNC,
+        .name = "Next Moment",
+        .desc = {"The next moment of the set."},
+        .OnSelect = Trials_Next,
+    },
 };
 
 static EventMenu LabMenu_Trials = {
-    .name = "Trials",
+    .name = "Moments",
     .option_num = countof(LabOptions_Trials),
     .options = LabOptions_Trials,
 };

@@ -905,7 +905,7 @@ static void Practice_CheckGoal(void)
     } else {
         PracticeStep *next = &stc_practice.steps[stc_order[stc_order_pos + 1]];
         Practice_Message(MSGCOLOR_GREEN, "Goal reached\nNext: %s\nA on the next screen",
-                         next->kind == PRACTICE_TRIAL ? "a trial" : next->target);
+                         next->kind == PRACTICE_TRIAL ? "a moment" : next->target);
         stc_advance = PRACTICE_ADVANCE_FRAMES;
         stc_advance_wait = 0;
     }

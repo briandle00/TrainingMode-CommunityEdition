@@ -6048,6 +6048,11 @@ void Record_LoadSavestate(Savestate_v1 *savestate) {
 // them, so it decides the order), sorted by name. Moving to a trial with the
 // same fighters and stage loads it in place; any other goes back through the
 // import screen, which imports it by itself (TRIAL_ONLOAD_* in lab_common.h).
+// Either way the card's load saves the moment's start as the Lab's own state
+// too, so D-pad Left (the player's Load State) is the moment's start until the
+// player saves another with D-pad Right. The D-pad left and right are the
+// Lab's, as the player set them in Controls: the other moments of a set are in
+// the menu (Moments > Previous Moment / Next Moment).
 
 #define TRIAL_MAX 16
 #define TRIAL_SET_MAX 64
@@ -7137,9 +7142,9 @@ static int Trials_ReadyRows(void)
     int n = 0;
     TrialPanelRow *r = stc_trial_panel;
     if (stc_trials_cur >= 0 && stc_trials_n > 0)
-        sprintf(r[n].label, "Trial %d/%d", stc_trials_cur + 1, stc_trials_n);
+        sprintf(r[n].label, "Moment %d/%d", stc_trials_cur + 1, stc_trials_n);
     else
-        sprintf(r[n].label, "Trial");
+        sprintf(r[n].label, "Moment");
     Trials_Copy(r[n].info, stc_trial_has_goal ? stc_trial_goal.kind : "", TRIAL_HUD_TEXT);
     n++;
     char goal[64];
@@ -7174,11 +7179,8 @@ static int Trials_ReadyRows(void)
         sprintf(r[n].info, "Watch Phillip");
         n++;
     }
-    if (stc_trials_n > 1) {
-        sprintf(r[n].label, "D-Left/Right:");
-        sprintf(r[n].info, "Other Trials");
-        n++;
-    }
+    // (D-Left/Right are the Lab's Load / Save State; the other moments of a
+    // set are in the menu)
     return n;
 }
 
@@ -7198,7 +7200,7 @@ static int Trials_ScoredNow(void)
 // J: the rows saying what to press while playing on after a result (0: none)
 static int Trials_KeptRowsN(void)
 {
-    return !Trials_Kept() || stc_trial_ready ? 0 : 1 + (stc_trials_n > 1);
+    return !Trials_Kept() || stc_trial_ready ? 0 : 1;
 }
 
 static void Trials_HUDBuild(void)
@@ -7210,9 +7212,9 @@ static void Trials_HUDBuild(void)
     }
     char *label = stc_trial_panel[n].label, *info = stc_trial_panel[n].info;
     if (stc_trials_cur >= 0 && stc_trials_n > 0)
-        sprintf(label, "Trial %d/%d", stc_trials_cur + 1, stc_trials_n);
+        sprintf(label, "Moment %d/%d", stc_trials_cur + 1, stc_trials_n);
     else
-        sprintf(label, "Trial");
+        sprintf(label, "Moment");
     if (stc_trial_result != TRIAL_RESULT_NONE)
         Trials_Copy(info, stc_trial_result_text, TRIAL_HUD_TEXT);
     else if (stc_trial_watching == TRIAL_WATCH_REAL)
@@ -7330,11 +7332,6 @@ rows_done:
         sprintf(stc_trial_panel[n].label, "D-Down:");
         sprintf(stc_trial_panel[n].info, "Reset");
         n++;
-        if (stc_trials_n > 1) {
-            sprintf(stc_trial_panel[n].label, "D-Left/Right:");
-            sprintf(stc_trial_panel[n].info, "Other Trials");
-            n++;
-        }
     }
     for (int i = 0; i < n; i++) {
         stc_trial_hud_labelp[i] = stc_trial_panel[i].label;
@@ -7346,7 +7343,7 @@ rows_done:
 }
 
 // The Ready screen: one card in the middle of the screen, a line a row
-// ("Trial 2/5 - Missed Edgeguard", "Goal: Take the stock", "Move to start",
+// ("Moment 2/5 - Missed Edgeguard", "Goal: Take the stock", "Move to start",
 // "D-Down: Watch your game"...), the first line larger.
 #define TRIAL_CARD_LINE 3.4f
 #define TRIAL_CARD_W 34.f
@@ -7411,7 +7408,7 @@ static void Trials_DrawCard(void)
         Trials_Copy(line[i], r->label, sizeof(line[i]));
         if (r->info[0]) {
             int k = strlen(line[i]);
-            // "Goal: ...", "D-Down: ..." after a colon; "Trial 2/5 - Punish" else
+            // "Goal: ...", "D-Down: ..." after a colon; "Moment 2/5 - Punish" else
             Trials_Copy(line[i] + k, k > 0 && line[i][k - 1] == ':' ? " " : " - ",
                         sizeof(line[i]) - k);
             k = strlen(line[i]);
@@ -7625,13 +7622,13 @@ static void Trials_Go(int delta)
         Trials_Scan();
     if (stc_trials_n <= 0 || stc_trials_cur < 0) {
         event_vars->Message_Display(OSD_Miscellaneous, 0, MSGCOLOR_RED,
-                                    "No zekku trials on the card");
+                                    "No zekku moments on the card");
         return;
     }
     int next = stc_trials_cur + delta;
     if (next < 0 || next >= stc_trials_n) {
         event_vars->Message_Display(OSD_Miscellaneous, 0, MSGCOLOR_WHITE,
-                                    next < 0 ? "First trial" : "Last trial - set done!");
+                                    next < 0 ? "First moment" : "Last moment");
         return;
     }
     TrialEntry *cur = &stc_trials[stc_trials_cur];
@@ -7714,7 +7711,9 @@ static void Trials_LeadEnd(void)
 // frame paused or not: whether to change the pause (1) or not (0), or -1 when
 // Trials has nothing to say. Ready holds the game paused on the moment's first
 // frame, as Recording's Start Paused does; a move starts the attempt, D-Down
-// and D-Up start a watch, D-Left/Right go to the other Trials.
+// and D-Up start a watch. D-Left/Right are the Lab's own here too (Load State
+// and Save State, Savestates_Update): Load State at Ready loads the moment's
+// start - or the state the player saved - and it is Ready there.
 int Trials_PauseCheck(int paused, HSD_Pad *pad)
 {
     if (stc_trial_mode != TRIAL_TRY || !stc_trial_ready || Pause_CheckStatus(1) == 2)
@@ -7743,10 +7742,6 @@ int Trials_PauseCheck(int paused, HSD_Pad *pad)
         Trials_WatchStart(TRIAL_WATCH_PHILLIP);
         Trials_HUDBuild();
         return 1;
-    }
-    if (pad->down & (HSD_BUTTON_DPAD_RIGHT | HSD_BUTTON_DPAD_LEFT)) {
-        Trials_Go(pad->down & HSD_BUTTON_DPAD_RIGHT ? 1 : -1);
-        return 0;
     }
     if (input) {
         Trials_AttemptStart();
@@ -8107,18 +8102,11 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     FighterData *cpu_data = cpu->userdata;
     stc_trial_frames++;
 
-    // D-pad left/right: previous/next trial
-    if (Pause_CheckStatus(1) != 2) {
-        for (int port = 0; port < 4; port++) {
-            HSD_Pad *pad = PadGetMaster(port);
-            if (pad == NULL) continue;
-            if (pad->down & HSD_BUTTON_DPAD_RIGHT) { Trials_Go(1); return; }
-            if (pad->down & HSD_BUTTON_DPAD_LEFT) { Trials_Go(-1); return; }
-        }
-    }
+    // (D-pad left/right are the Lab's Load / Save State, Savestates_Update;
+    // the other moments of a set are in the menu)
 
     // J: After the Result: Keep Going - playing on from the result (a clear
-    // moves on to the next Trial with D-Right, not by itself)
+    // moves on to the next moment from the menu, not by itself)
     if (stc_trial_keep) {
         Trials_KeptThink(hmn_data, cpu_data);
         return;
@@ -8263,7 +8251,7 @@ void Trials_ChangeMode(GOBJ *menu_gobj, int value)
 {
     if (rec_state->is_exist != 1) {
         event_vars->Message_Display(OSD_Miscellaneous, 0, MSGCOLOR_RED,
-                                    "Trials need a recording -\nimport one from zekku");
+                                    "Moments need a recording -\nimport one from zekku");
         LabOptions_Trials[OPTTRIAL_MODE].val = TRIAL_OFF;
         stc_trial_mode = TRIAL_OFF;
         return;
@@ -8292,6 +8280,19 @@ void Trials_Restart(GOBJ *menu_gobj)
     if (stc_trial_mode == TRIAL_DEMO || stc_trial_learning)
         stc_trial_cut = true;
     Record_LoadSavestate(rec_state);
+}
+
+// D-pad Left, the Lab's Load State, while a moment is open (Savestates_Update
+// loads the player's state: the moment's start, which the card's load saved
+// there, until the player saves another with D-pad Right). As with Restart, a
+// demo loop cut short is no loop of the demo. Every load is then a new start of
+// the moment (Trials_OnRestore): Ready, frozen, in Try It; and an attempt runs
+// to the moment's end, where the moment starts over from its own start, as the
+// Lab's auto restore always goes back to the recording's savestate.
+void Trials_PlayerLoad(void)
+{
+    if (stc_trial_mode == TRIAL_DEMO || stc_trial_learning)
+        stc_trial_cut = true;
 }
 
 void Snap_CObjThink(GOBJ *gobj)
@@ -8331,7 +8332,7 @@ void Savestates_Update()
                 int dpad_l = LabOptions_Controls[OPTCTRL_DPAD_LEFT].val;
                 if (dpad_r == DPAD_R_SAVE_STATE) savestate_mask = HSD_BUTTON_DPAD_RIGHT;
                 if (dpad_l == DPAD_L_LOAD_STATE) loadstate_mask = HSD_BUTTON_DPAD_LEFT;
-                if (Trials_On()) savestate_mask = loadstate_mask = 0;   // Trials_Think has them
+                // (a moment from zekku too: the Ready card, an attempt, a watch)
             }
 
             // loop through all controller ports
@@ -8362,6 +8363,7 @@ void Savestates_Update()
                 if (pad->down & loadstate_mask)
                 {
                     // load state
+                    Trials_PlayerLoad();
                     Record_LoadSavestate(event_vars->savestate);
                     stc_playback_cancelled_hmn = false;
                     stc_playback_cancelled_cpu = false;
@@ -9840,6 +9842,15 @@ void Event_Init(GOBJ *gobj)
 // closing and reopening the menu.
 static void Lab_UpdateOptionAvailability(void)
 {
+    // Moments: Previous Moment and Next Moment (the menu's last two) only for a
+    // set of more than one; a single moment, or none, ends at Restart
+    EventMenu *moments = &LabMenu_Trials;
+    moments->option_num = stc_trials_n > 1 ? OPTTRIAL_COUNT : OPTTRIAL_PREV;
+    if (moments->cursor + moments->scroll >= moments->option_num) {
+        moments->scroll = 0;
+        moments->cursor = moments->option_num - 1;
+    }
+
     int tdi = LabOptions_CPU[OPTCPU_TDI].val;
     int sdi = LabOptions_CPU[OPTCPU_SDIDIR].val;
     int slideoff_on = (tdi == CPUTDI_SLIDEOFF);
