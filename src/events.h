@@ -247,6 +247,23 @@ typedef struct HUDCamData {
 
 #define EventVarsFlag_ForceGameLoop (1u << 0) // forces the update loop to continuously run
 
+// An item a fighter holds on a Trial's first frame, as the replay had it
+// (MLHELD on the card, practice.c Practice_Held; lab.c Lab_HeldGive)
+#define PRACTICE_HELD_ITEMS 4
+typedef struct PracticeHeldItem
+{
+    u8 ply;             // the Lab's fighter slot: 0 the player's, 1 the CPU's
+    u8 sub;             // 0 (a second fighter of a slot is not given items)
+    u16 kind;           // the game's item kind (99 turnip, 6 Bob-omb, 7 Mr. Saturn, 12 beam sword, 58/59 bombs)
+    u8 face;            // a turnip's face (0-7)
+    u8 state;           // the item's state in the replay
+    u16 flags;          // 0
+    float timer;        // the item's life timer (the replay's expiration timer)
+    float x;            // where it is
+    float y;
+    float facing;       // the item's facing direction
+} PracticeHeldItem;     // 24 bytes
+
 typedef struct EventVars
 {
     EventDesc *event_desc;                                                                   // event information
@@ -321,6 +338,9 @@ typedef struct EventVars
     // a step (not 0: frame k's seed is rows[0] + (k - 1) * step), and per
     // frame the draws from its start to the first fighter's input (255: none)
     int (*Practice_Seeds)(const char *trial, const u32 **rows, u32 *step, const u8 **draws);
+    // ...and the items the fighters hold on a Trial's first frame (MLHELD on
+    // the card): how many (0: none) and the items
+    int (*Practice_Held)(const char *trial, const PracticeHeldItem **items);
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)

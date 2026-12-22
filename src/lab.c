@@ -5200,6 +5200,103 @@ static void Lab_SeedsFor(const char *trial)
     event_vars->rng->seed_hook = stc_seed_n > 0 && stc_seed_draws != NULL ? Lab_SeedHook : NULL;
 }
 
+// The items the fighters hold on a Trial's first frame (MLHELD on the card):
+// the save state has no items, so each load of the recording's state makes
+// them again and puts them in the same hands, the way the move that made them
+// does (Peach's pull, Link's and Young Link's down-B: the item is made, held
+// on the fighter's item part and handed over with the fighter's own pickup
+// call). Neither touches the fighter's action state or its frame. Then the
+// item gets the replay's values: its life timer and a turnip's face (with the
+// face's damage and model). The load removed the fighter's items before.
+// Making a turnip draws its face from the random stream: the seed is put
+// back as it was, so a load with items leaves the stream as one without.
+static const PracticeHeldItem *stc_held_items = NULL;
+static int stc_held_n = 0;
+
+#define HELD_BOBOMB 6
+#define HELD_SATURN 7
+#define HELD_SWORD 12
+#define HELD_LINK_BOMB 58
+#define HELD_YLINK_BOMB 59
+#define HELD_TURNIP 99
+#define HELD_PULL 352               // Peach's down-B, ground and air (352, 353)
+
+typedef GOBJ *(*HeldMaker)(GOBJ *fighter, Vec3 *pos, int part, int kind, float facing);
+#define HELD_PEACH_MAKE ((HeldMaker)0x802BD4AC)   // Peach's pull: makes her item and holds it
+#define HELD_BOMB_MAKE ((HeldMaker)0x8029DD58)    // Link's down-B: makes his bomb and holds it
+#define HELD_PEACH_ON_HIT 0x8011B704              // Peach's callback while her pull's item is out
+#define HELD_ITEM_MODEL ((void (*)(GOBJ *, int, float))0x80273670)
+
+static void Lab_HeldFor(const char *trial)
+{
+    stc_held_items = NULL;
+    stc_held_n = event_vars->Practice_Held == NULL || trial == NULL
+        ? 0 : event_vars->Practice_Held(trial, &stc_held_items);
+}
+
+static void Lab_HeldGive(void)
+{
+    // (making them never moves the game's random stream: a turnip draws its
+    // face, put back below; every load leaves the stream as it was)
+    u32 seed = **stc_rng_seed;
+    for (int i = 0; i < stc_held_n; i++) {
+        const PracticeHeldItem *h = &stc_held_items[i];
+        GOBJ *ft = h->sub == 0 ? Fighter_GetGObj(h->ply) : NULL;
+        if (ft == NULL)
+            continue;
+        FighterData *fd = ft->userdata;
+        if (fd->item_held != NULL || fd->x1978 != NULL)
+            continue;
+        // the fighter's item part (ftData's +8 table, +0x10), where the moves hold theirs
+        u8 part = *((u8 *)*(void **)((u8 *)fd->ftData + 8) + 0x10);
+        Vec3 pos = { event_vars->loaded_mirrored ? -h->x : h->x, h->y, 0 };
+        GOBJ *item = NULL;
+        switch (h->kind) {
+        case HELD_TURNIP:
+        case HELD_BOBOMB:
+        case HELD_SATURN:
+        case HELD_SWORD: {
+            item = HELD_PEACH_MAKE(ft, &pos, part, h->kind, fd->facing_direction);
+            if (item == NULL)
+                break;
+            fd->item_held = item;
+            int pulling = fd->kind == FTKIND_PEACH
+                && (fd->state_id == HELD_PULL || fd->state_id == HELD_PULL + 1);
+            if (pulling) {
+                // still in the pull that made it: as the pull leaves it
+                fd->fighter_var.ft_var8 = (int)item;              // veg_gobj
+                *(u32 *)((u8 *)fd + 0x21DC) = HELD_PEACH_ON_HIT;  // take damage
+                *(u32 *)((u8 *)fd + 0x21E4) = HELD_PEACH_ON_HIT;  // death 2
+            }
+            Item_Catch(ft, !pulling);
+            break;
+        }
+        case HELD_LINK_BOMB:
+        case HELD_YLINK_BOMB:
+            item = HELD_BOMB_MAKE(ft, &pos, part, h->kind, fd->facing_direction);
+            if (item == NULL)
+                break;
+            fd->item_held = item;
+            Item_Catch(ft, 1);
+            break;
+        }
+        if (item == NULL)
+            continue;
+        ItemData *id = item->userdata;
+        if (h->timer > 0)
+            id->lifetime = h->timer;
+        if (h->kind == HELD_TURNIP && h->face < 8) {
+            // the face, its damage (the turnip's table: +8, 8 bytes a face,
+            // damage at +4) and its model
+            u8 *attr = *(u8 **)((u8 *)id->itData + 4);
+            *(s32 *)((u8 *)id + 0xDD8) = h->face;
+            *(s32 *)((u8 *)id + 0xDDC) = *(s32 *)(attr + 8 + 8 * h->face + 4);
+            HELD_ITEM_MODEL(item, 0, (float)h->face);
+        }
+    }
+    **stc_rng_seed = seed;
+}
+
 void Record_Think(GOBJ *rec_gobj)
 {
     if (rec_state->is_exist != 1) return;
@@ -5552,6 +5649,8 @@ int Record_RemakeState(void)
     int time_diff = new_frame - prev_frame;
     // (the recorded seeds stay on the recording's frames, as its inputs do)
     stc_seed_shift += time_diff;
+    // (the items held on the first frame are not this state's)
+    stc_held_n = 0;
     
     // If we re-save during mirroring, then we NEED to show the new savestate as unmirrored.
     // That's just how savestates work. So to use old, unmirrored inputs, we need to reverse them in place.
@@ -6119,6 +6218,9 @@ void Record_Restart(Savestate_v1 *savestate, int flags) {
     
     if (mirror) flags |= Savestate_Mirror;
     event_vars->Savestate_Load_v1(savestate, flags);
+    // the items held on the recording's first frame (none on any other state)
+    if (savestate == rec_state)
+        Lab_HeldGive();
     Trials_OnRestore();
 }
 
@@ -7756,6 +7858,7 @@ static void Trials_Begin(void)
     stc_trial_frames = 0;
     stc_trial_cut = false;
     Lab_SeedsFor(stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : NULL);
+    Lab_HeldFor(stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : NULL);
     Record_LoadSavestate(rec_state);
     Trials_HUDShow(true);
     Trials_HUDBuild();
@@ -8483,6 +8586,7 @@ void Trials_ChangeMode(GOBJ *menu_gobj, int value)
     stc_trial_mode = value;
     if (value == TRIAL_OFF) {
         Lab_SeedsFor(NULL);
+        Lab_HeldFor(NULL);
         Trials_HUDShow(false);
         // (a lead-in's Ready kept your side on its recording: the Lab's again)
         Trials_LeadEnd();

@@ -679,6 +679,66 @@ int Practice_Seeds(const char *trial, const u32 **rows, u32 *step, const u8 **dr
     }
     return 0;
 }
+
+// The items the fighters hold on a Trial's first frame (MLHELD, a file of its
+// own beside the request; the save state has no items): "MLH1", a count, then
+// per Trial its name and up to PRACTICE_HELD_ITEMS items (PracticeHeldItem).
+// Read whole at boot; lab.c puts them in the fighters' hands at each load.
+#define HELD_FILENAME "MLHELD"
+#define HELD_TRIALS 16
+typedef struct PracticeHeldTrial
+{
+    char trial[32];
+    u32 n;
+    PracticeHeldItem items[PRACTICE_HELD_ITEMS];
+} PracticeHeldTrial;
+typedef struct PracticeHeldFile
+{
+    char magic[4];
+    u32 n;
+    PracticeHeldTrial trials[HELD_TRIALS];
+} PracticeHeldFile;
+_Static_assert(sizeof(PracticeHeldFile) <= PRACTICE_SIZE, "one card block");
+static u8 stc_held_raw[PRACTICE_SIZE + 32];
+static bool stc_held_ok = false;
+
+static PracticeHeldFile *Practice_HeldBuffer(void)
+{
+    return (PracticeHeldFile *)(((u32)stc_held_raw + 31) & ~31);
+}
+
+static void Practice_HeldBoot(void)
+{
+    stc_held_ok = false;
+    CARDFileInfo info;
+    if (CARDOpen(0, HELD_FILENAME, &info) != CARD_RESULT_READY)
+        return;
+    CARDStat stat;
+    u32 size = CARDGetStatus(0, info.fileNo, &stat) == CARD_RESULT_READY ? stat.length : 0;
+    if (size >= PRACTICE_SIZE
+            && CARDRead(&info, Practice_HeldBuffer(), PRACTICE_SIZE, 0) == CARD_RESULT_READY
+            && strncmp(Practice_HeldBuffer()->magic, "MLH1", 4) == 0)
+        stc_held_ok = true;
+    CARDClose(&info);
+}
+
+int Practice_Held(const char *trial, const PracticeHeldItem **items)
+{
+    PracticeHeldFile *h = Practice_HeldBuffer();
+    *items = NULL;
+    if (!stc_practice_on || !stc_held_ok || trial == NULL)
+        return 0;
+    int n = h->n < HELD_TRIALS ? h->n : HELD_TRIALS;
+    for (int i = 0; i < n; i++) {
+        PracticeHeldTrial *t = &h->trials[i];
+        if (strncmp(t->trial, trial, sizeof(t->trial) - 1) != 0)
+            continue;
+        *items = t->items;
+        return t->n < PRACTICE_HELD_ITEMS ? t->n : PRACTICE_HELD_ITEMS;
+    }
+    return 0;
+}
+
 // Runs at the end of the boot memory card screen, which has just asked for the
 // main menu. With a request on the card, ask for Event Mode instead, with the
 // event already picked - its CSS is the first thing that comes up.
@@ -703,6 +763,7 @@ void Practice_Boot(void)
         }
         Practice_RingBoot();
         Practice_SeedsBoot();
+        Practice_HeldBoot();
     }
     Practice_Unmount(0);
     if (!valid)
