@@ -246,6 +246,23 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
   options, Great 1 / 5" on the second tier). The Lab's chase count stays out
   of a Trial in Practice and out of play after a result. Both options ride
   through the import screen as `onload_slot` bits 1 and 2.
+- **L. Take over your game** (branch `tm-takeover`, on practice-loop-dpad-stock).
+  While D-Down plays your real game the panel adds "Move: Take over". Let
+  go of the controller, then move (any stick, button or trigger, as Ready's
+  "Move to start"): from that frame your side is yours (Record's takeover
+  path, as G's handover) and the CPU carries on with the opponent's real
+  inputs, so a throw the replay already did meets their real DI. The D-Down
+  press, or anything held from the watch's first frame, takes nothing over;
+  so does a press with the menu up (it needs rest again after). Only Watch
+  your game, not Watch Phillip. From the takeover the panel says "Took over -
+  free play": nothing is judged, said or counted (no attempt, Great, run
+  record or `unscored`), and D and H run as in an attempt - the real game's
+  hits the watch played (3 frames either side) are had, the CPU's recording
+  on the real game's frames until a hit of yours 4-8 frames off moves it, a
+  hit the real game did not have makes it the Lab's CPU. It ends as an
+  attempt with nothing to judge: at its end frame Ready again (Keep Going:
+  plays on, D-Down Reset). D-Left, Restart and the other moments start the
+  moment over as always. No change to the practice file.
 - **Practice file version 7**: the request's `trial_flags` (0x37, padding
   before): `PRACTICE_TRIAL_KEEP_GOING`, `PRACTICE_TRIAL_UNSCORED` for every
   Trial it opens; the results' `unscored` (0x11E).

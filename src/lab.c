@@ -3767,6 +3767,7 @@ int Update_CheckPause()
 
     // (every frame, paused or not: before this frame is drawn)
     Trials_SideArrows();
+    Trials_WatchMenu();
 
     // if event menu not showing, develop mode + pause input, toggle frame advance
     if ((Pause_CheckStatus(1) != 2) && (*stc_dblevel >= 3) && (pad->down & HSD_BUTTON_START))
@@ -6228,6 +6229,18 @@ static int stc_trial_watching = TRIAL_WATCH_NONE;
 static int stc_trial_attempting = false; // this loop is an attempt of yours
 static int stc_trial_cpu_slot_val = 1;  // CPU Record Slot during attempts (0: Random, by the chances)
 static int stc_trial_takeover = -1;     // Playback Takeover as it was before a watch; -1 none kept
+// L. Take over your game (a player's ask: UnclePunch's savestates let you
+// take over a replay). While D-Down plays your real game, let go of the
+// controller, then move: from that frame your side is yours, and the CPU
+// plays on with the opponent's real inputs - a throw the replay already did
+// meets their real DI. The D-Down press itself, or a stick or button held
+// from the watch's first frame, takes nothing over: the controller has to be
+// at rest first. From the takeover it is free play - nothing judged, said or
+// counted - with D and H as in an attempt (the real game's hits the watch
+// had count as had), and it ends as an attempt with nothing to judge does:
+// Ready at its end frame, or Keep Going plays on.
+static int stc_trial_taken = false;      // this loop is a watch of your game you took over
+static int stc_trial_watch_rest = false; // the controller has been at rest since the watch began
 
 // C. A result you can read: "GREAT! Stock taken" / "MISS - they got back", big
 // in the middle for half a second with a sound, then Ready. Five Greats (or
@@ -6337,6 +6350,7 @@ static int stc_trial_scored = true;     // the attempt under way counts
 static void Trials_HUDBuild(void);
 static void Trials_Copy(char *dst, const char *src, int size);
 static int Trials_Tier2(void);
+static void Trials_Again(void);
 
 int Trials_On(void) { return stc_trial_mode != TRIAL_OFF; }
 // the Ready card is up: the Lab's HUD that would draw over it (Recording's
@@ -6434,6 +6448,9 @@ static void Trials_WatchStart(int which)
     stc_trial_watching = which;
     stc_trial_ready = false;
     stc_trial_attempting = false;
+    stc_trial_taken = false;
+    stc_trial_watch_rest = false;       // L: (the press that started it is no takeover)
+    stc_trial_lead_cpu_met = stc_trial_lead_hmn_met = 0;
     if (stc_trial_takeover < 0)
         stc_trial_takeover = LabOptions_Record[OPTREC_TAKEOVER].val;
     LabOptions_Record[OPTREC_TAKEOVER].val = TAKEOVER_NONE;
@@ -6450,9 +6467,11 @@ static void Trials_WatchEnd(void)
         LabOptions_Record[OPTREC_TAKEOVER].val = stc_trial_takeover;
         stc_trial_takeover = -1;
     }
-    if (stc_trial_watching == TRIAL_WATCH_NONE)
+    // (L: a watch taken over still has its recordings to put back)
+    if (stc_trial_watching == TRIAL_WATCH_NONE && !stc_trial_taken)
         return;
     stc_trial_watching = TRIAL_WATCH_NONE;
+    stc_trial_taken = false;
     LabOptions_Record[OPTREC_HMNMODE].val = RECMODE_HMN_OFF;
     LabOptions_Record[OPTREC_HMNSLOT].val = 1;
     LabOptions_Record[OPTREC_CPUSLOT].val = stc_trial_cpu_slot_val;
@@ -6803,6 +6822,17 @@ static void Trials_Judge(FighterData *hmn_data, GOBJ *hmn, FighterData *cpu_data
 static void Trials_TimeUp(FighterData *hmn_data)
 {
     char say[TRIAL_HUD_TEXT];
+    // L: a watch taken over is judged on nothing: Ready again - or, Keep
+    // Going, play on
+    if (stc_trial_taken) {
+        if (Trials_KeepOn()) {
+            Trials_KeepStart();
+            Trials_HUDBuild();
+            return;
+        }
+        Trials_Again();
+        return;
+    }
     if (Trials_Judged()) {
         if (stc_trial_goal.goal == TRIAL_GOAL_ESCAPE) {
             // the real punish's end and a little after: alive, so how much it cost
@@ -6950,13 +6980,22 @@ static void Trials_Departure(GOBJ *hmn, FighterData *hmn_data, GOBJ *cpu, Fighte
     stc_trial_hmn_pct = hp;
     stc_trial_cpu_pct = cp;
     stc_trial_pct_t = t;
-    if (!stc_trial_has_goal || !(stc_trial_goal.flags & TRIAL_GOAL_TIMELINE)
-            || !stc_trial_attempting || stc_trial_watching != TRIAL_WATCH_NONE)
+    if (!stc_trial_has_goal || !(stc_trial_goal.flags & TRIAL_GOAL_TIMELINE))
+        return;
+    // L: a watch of your game marks the real game's hits it plays (3 frames
+    // either side), which are had if you take it over
+    if (stc_trial_watching == TRIAL_WATCH_REAL) {
+        Trials_LeadHit(stc_trial_goal.cpu_hits, &stc_trial_lead_cpu_met, t, cpu_hit);
+        Trials_LeadHit(stc_trial_goal.hmn_hits, &stc_trial_lead_hmn_met, t, hmn_hit);
+        return;
+    }
+    if (!stc_trial_attempting || stc_trial_watching != TRIAL_WATCH_NONE)
         return;
     // I: the lead-in, every slot - your real game until the handover, then
-    // the window its opening hit may come in
+    // the window its opening hit may come in (L: none in a watch taken over,
+    // which is judged on nothing)
     int lead = Trials_Lead();
-    if (lead > 0 && t <= lead + TRIAL_HIT_SLACK + 1) {
+    if (lead > 0 && t <= lead + TRIAL_HIT_SLACK + 1 && !stc_trial_taken) {
         int extra = Trials_LeadHit(stc_trial_goal.cpu_hits, &stc_trial_lead_cpu_met, t, cpu_hit)
             | Trials_LeadHit(stc_trial_goal.hmn_hits, &stc_trial_lead_hmn_met, t, hmn_hit);
         if (extra && t < lead) {
@@ -7206,8 +7245,11 @@ static int Trials_ScoredNow(void)
 }
 
 // J: the rows saying what to press while playing on after a result (0: none)
+// (L: and while Watch your game plays, how to take it over)
 static int Trials_KeptRowsN(void)
 {
+    if (stc_trial_watching == TRIAL_WATCH_REAL && !stc_trial_ready)
+        return 1;
     return !Trials_Kept() || stc_trial_ready ? 0 : 1;
 }
 
@@ -7223,6 +7265,12 @@ static void Trials_HUDBuild(void)
         sprintf(label, "Moment %d/%d", stc_trials_cur + 1, stc_trials_n);
     else
         sprintf(label, "Moment");
+    // L: a watch of your game taken over
+    if (stc_trial_taken) {
+        sprintf(info, "Took over - free play");
+        n++;
+        goto rows_done;
+    }
     if (stc_trial_result != TRIAL_RESULT_NONE)
         Trials_Copy(info, stc_trial_result_text, TRIAL_HUD_TEXT);
     else if (stc_trial_watching == TRIAL_WATCH_REAL)
@@ -7337,8 +7385,9 @@ static void Trials_HUDBuild(void)
 rows_done:
     // J: playing on after the result: what to press, under it
     if (Trials_KeptRowsN() > 0 && n + Trials_KeptRowsN() <= TRIAL_HUD_ROWS + 2) {
-        sprintf(stc_trial_panel[n].label, "D-Down:");
-        sprintf(stc_trial_panel[n].info, "Reset");
+        int watch = stc_trial_watching == TRIAL_WATCH_REAL;     // (L)
+        sprintf(stc_trial_panel[n].label, watch ? "Move:" : "D-Down:");
+        sprintf(stc_trial_panel[n].info, watch ? "Take over" : "Reset");
         n++;
     }
     for (int i = 0; i < n; i++) {
@@ -7721,6 +7770,27 @@ static void Trials_LeadEnd(void)
     }
 }
 
+// a move: any stick, button or trigger (the D-pad and Start are not one)
+static int Trials_PadMoved(HSD_Pad *pad)
+{
+    int buttons = PAD_TRIGGER_Z | PAD_TRIGGER_L | PAD_TRIGGER_R
+        | PAD_BUTTON_A | PAD_BUTTON_B | PAD_BUTTON_X | PAD_BUTTON_Y;
+    return (pad->held & buttons) != 0
+        || fabs(pad->fstickX) >= STICK_DEADZONE || fabs(pad->fstickY) >= STICK_DEADZONE
+        || fabs(pad->fsubstickX) >= STICK_DEADZONE || fabs(pad->fsubstickY) >= STICK_DEADZONE
+        || pad->triggerLeft >= ANALOG_TRIGGER_THRESHOLD
+        || pad->triggerRight >= ANALOG_TRIGGER_THRESHOLD;
+}
+
+// L: every frame, paused or not (Update_CheckPause): with the menu up what
+// is pressed is the menu's, so taking over Watch your game needs the
+// controller at rest again after it (B closing the menu is no takeover)
+void Trials_WatchMenu(void)
+{
+    if (Pause_CheckStatus(1) == 2)
+        stc_trial_watch_rest = false;
+}
+
 // Ready, from the Lab's pause check (Update_CheckPause), which runs every
 // frame paused or not: whether to change the pause (1) or not (0), or -1 when
 // Trials has nothing to say. Ready holds the game paused on the moment's first
@@ -7732,13 +7802,7 @@ int Trials_PauseCheck(int paused, HSD_Pad *pad)
 {
     if (stc_trial_mode != TRIAL_TRY || !stc_trial_ready || Pause_CheckStatus(1) == 2)
         return -1;
-    int buttons = PAD_TRIGGER_Z | PAD_TRIGGER_L | PAD_TRIGGER_R
-        | PAD_BUTTON_A | PAD_BUTTON_B | PAD_BUTTON_X | PAD_BUTTON_Y;
-    int input = (pad->held & buttons) != 0
-        || fabs(pad->fstickX) >= STICK_DEADZONE || fabs(pad->fstickY) >= STICK_DEADZONE
-        || fabs(pad->fsubstickX) >= STICK_DEADZONE || fabs(pad->fsubstickY) >= STICK_DEADZONE
-        || pad->triggerLeft >= ANALOG_TRIGGER_THRESHOLD
-        || pad->triggerRight >= ANALOG_TRIGGER_THRESHOLD;
+    int input = Trials_PadMoved(pad);
     if (!paused) {
         // the moment has just started over: hold it, unless you're already moving
         if (input) {
@@ -7763,6 +7827,48 @@ int Trials_PauseCheck(int paused, HSD_Pad *pad)
         return 1;
     }
     return 0;
+}
+
+// L: a frame of Watch your game - the controller at rest, then a move, and
+// your side is yours from this frame (Record's takeover path, as G's
+// handover); the CPU carries on with the opponent's real inputs
+static void Trials_WatchTakeover(void)
+{
+    // (the menu up: its presses are the menu's, Trials_WatchMenu)
+    if (Pause_CheckStatus(1) == 2)
+        return;
+    HSD_Pad pad = *PadGetMaster(stc_hmn_controller);
+    // (Frame Advance on: its advance and back buttons step the watch - to
+    // the frame you want to take over on - and are no move)
+    if (LabOptions_General[OPTGEN_FRAME].val) {
+        int step = LabValues_FrameAdvButtonMask[LabOptions_Controls[OPTCTRL_FRAME_ADVANCE].val]
+            | LabValues_FrameDecButtonMask[LabOptions_Controls[OPTCTRL_FRAME_DECREMENT].val];
+        pad.held &= ~step;
+        if (step & HSD_TRIGGER_L)
+            pad.triggerLeft = 0;
+        if (step & HSD_TRIGGER_R)
+            pad.triggerRight = 0;
+    }
+    if (!Trials_PadMoved(&pad)) {
+        stc_trial_watch_rest = true;
+        return;
+    }
+    if (!stc_trial_watch_rest || Record_GetCurrFrame() >= Trials_EndFrame())
+        return;
+    stc_trial_watching = TRIAL_WATCH_NONE;
+    stc_trial_taken = true;
+    stc_trial_attempting = true;
+    stc_trial_handed = true;
+    stc_playback_cancelled_hmn = true;
+    // runs to its end frame as an attempt does, not to the recordings' end
+    LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_NONE;
+    // D and H from here: the real game's hits the watch played are had, the
+    // CPU's recording on the real game's frames until a hit of yours moves it
+    stc_trial_cpu_met = stc_trial_lead_cpu_met;
+    stc_trial_hmn_met = stc_trial_lead_hmn_met;
+    stc_trial_cpu_shift = 0;
+    stc_trial_departed = false;
+    Trials_HUDBuild();
 }
 
 // a trial carried over from the import screen: Trials back on as it was
@@ -7790,8 +7896,9 @@ void Trials_OnRestore(void)
     int ran = stc_trial_frames > 30;
     // an attempt of yours that ended without the clear (a clear has counted itself)
     // (one cut off before its result: Restart, the other Trials)
+    // (L: a watch taken over is not an attempt: never counted)
     if (stc_trial_mode == TRIAL_TRY && !stc_trial_learning && stc_trial_target_n > 0 && ran
-            && stc_trial_attempting && stc_trial_result == TRIAL_RESULT_NONE) {
+            && stc_trial_attempting && stc_trial_result == TRIAL_RESULT_NONE && !stc_trial_taken) {
         if (stc_trial_scored)
             Trials_Attempt(false);
         else
@@ -8150,6 +8257,10 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     if (stc_trial_ready)
         return;
 
+    // L: Watch your game, taken over by a move once the controller has rested
+    if (stc_trial_mode == TRIAL_TRY && stc_trial_watching == TRIAL_WATCH_REAL)
+        Trials_WatchTakeover();
+
     // an attempt that has run its time: a miss, said as what it got to - or,
     // with nothing to judge, just Ready again
     if (stc_trial_mode == TRIAL_TRY && stc_trial_attempting && !stc_trial_learning
@@ -8217,6 +8328,9 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
     // punish of yours may land a frame or two before the handover)
     if (hit_any && !stc_trial_handed)
         stc_trial_lead_hit_t = Record_GetCurrFrame();
+    // L: a watch taken over is free play: nothing judged, ticked or counted
+    if (stc_trial_taken)
+        return;
     // what the move the moment started in lands is the real game's
     if (inherited)
         landed = false;

@@ -3884,6 +3884,7 @@ int Trials_On(void);
 int Trials_CPUShift(void);
 int Trials_CardUp(void);
 void Trials_SideArrows(void);
+void Trials_WatchMenu(void);
 int Trials_PauseCheck(int paused, HSD_Pad *pad);
 
 static EventOption LabOptions_Trials[OPTTRIAL_COUNT] = {
