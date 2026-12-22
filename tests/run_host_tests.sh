@@ -13,3 +13,5 @@ gcc -std=gnu11 -Wall -Wextra -Werror -o build/practice_menu_test tests/practice_
 ./build/practice_menu_test
 gcc -std=gnu11 -Wall -Wextra -Werror -Wno-missing-field-initializers -o build/trial_landing_test tests/trial_landing_test.c
 ./build/trial_landing_test
+gcc -std=gnu11 -Wall -Wextra -Werror -Wno-missing-field-initializers -o build/trial_takeover_test tests/trial_takeover_test.c
+./build/trial_takeover_test

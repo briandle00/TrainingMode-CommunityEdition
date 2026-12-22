@@ -6126,6 +6126,7 @@ static int stc_trial_inherit = -2;
 // (their own states); a press within 7 frames before an aerial lands, an
 // L-cancel (Slippi's flag, and lcancel.c's).
 #include "trial_landing.inc"
+#include "trial_takeover.inc"
 #define TRIAL_LCANCEL 7
 #define TRIAL_KIRBY_JUMPS_LAST 350      // JumpAerialF1 .. JumpAerialF5Met, from 341
 #define TRIAL_PUFF_JUMPS_LAST 345       // JumpAerialF1 .. JumpAerialF5, from 341
@@ -7837,23 +7838,27 @@ static void Trials_WatchTakeover(void)
     // (the menu up: its presses are the menu's, Trials_WatchMenu)
     if (Pause_CheckStatus(1) == 2)
         return;
-    HSD_Pad pad = *PadGetMaster(stc_hmn_controller);
+    HSD_Pad *hp = PadGetMaster(stc_hmn_controller);
+    // at rest and a move with a gap between (trial_takeover.inc's numbers)
+    TakeoverPad pad = {
+        .buttons = hp->held & (HSD_BUTTON_A | HSD_BUTTON_B | HSD_BUTTON_X | HSD_BUTTON_Y
+                               | HSD_TRIGGER_Z | HSD_TRIGGER_L | HSD_TRIGGER_R),
+        .sx = hp->fstickX, .sy = hp->fstickY, .cx = hp->fsubstickX, .cy = hp->fsubstickY,
+        .tl = hp->triggerLeft, .tr = hp->triggerRight,
+    };
     // (Frame Advance on: its advance and back buttons step the watch - to
     // the frame you want to take over on - and are no move)
     if (LabOptions_General[OPTGEN_FRAME].val) {
         int step = LabValues_FrameAdvButtonMask[LabOptions_Controls[OPTCTRL_FRAME_ADVANCE].val]
             | LabValues_FrameDecButtonMask[LabOptions_Controls[OPTCTRL_FRAME_DECREMENT].val];
-        pad.held &= ~step;
+        pad.buttons &= ~step;
         if (step & HSD_TRIGGER_L)
-            pad.triggerLeft = 0;
+            pad.tl = 0;
         if (step & HSD_TRIGGER_R)
-            pad.triggerRight = 0;
+            pad.tr = 0;
     }
-    if (!Trials_PadMoved(&pad)) {
-        stc_trial_watch_rest = true;
-        return;
-    }
-    if (!stc_trial_watch_rest || Record_GetCurrFrame() >= Trials_EndFrame())
+    if (!Takeover_Step(&stc_trial_watch_rest, &pad)
+            || Record_GetCurrFrame() >= Trials_EndFrame())
         return;
     stc_trial_watching = TRIAL_WATCH_NONE;
     stc_trial_taken = true;
