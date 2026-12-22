@@ -395,5 +395,6 @@ void Practice_OSDMessage(int queue_num, int kind, int value);
 int Practice_Punish(const char *trial, const char **text, const void **steps);
 int Practice_SlotChances(const char *trial, u8 *chance);
 int Practice_TrialGoal(const char *trial, void *goal);
+int Practice_Seeds(const char *trial, const u32 **rows, u32 *step);
 
 #endif

@@ -604,6 +604,75 @@ static void Practice_RingBoot(void)
     stc_ring_on = true;
 }
 
+// The game's random seeds for the request's Trials (MLSEEDS, a file of its
+// own beside the request): "MLS2", a count, a row per Trial (its name, where
+// its seeds start in the file, how many frames, a step), then the seeds: one
+// a recording frame, or one alone when the step makes the rest (Slippi Online
+// sets frame k's seed to the first one's + k * 0x10000). Read whole at boot;
+// lab.c puts them back while a Trial plays.
+#define SEEDS_FILENAME "MLSEEDS"
+#define SEEDS_BLOCKS 4
+#define SEEDS_TRIALS 16
+typedef struct PracticeSeedsTrial
+{
+    char trial[32];
+    u32 at;
+    u32 n;              // recording frames with a seed
+    u32 step;           // not 0: one seed stored, frame k's = it + (k - 1) * step
+} PracticeSeedsTrial;
+typedef struct PracticeSeedsHead
+{
+    char magic[4];
+    u32 n;
+    PracticeSeedsTrial trials[SEEDS_TRIALS];
+} PracticeSeedsHead;
+static u8 stc_seeds_raw[SEEDS_BLOCKS * PRACTICE_SIZE + 32];
+static u32 stc_seeds_size = 0;      // bytes read; 0: no file
+
+static u8 *Practice_SeedsBuffer(void)
+{
+    return (u8 *)(((u32)stc_seeds_raw + 31) & ~31);
+}
+
+static void Practice_SeedsBoot(void)
+{
+    stc_seeds_size = 0;
+    CARDFileInfo info;
+    if (CARDOpen(0, SEEDS_FILENAME, &info) != CARD_RESULT_READY)
+        return;
+    CARDStat stat;
+    u32 size = CARDGetStatus(0, info.fileNo, &stat) == CARD_RESULT_READY ? stat.length : 0;
+    if (size > SEEDS_BLOCKS * PRACTICE_SIZE)
+        size = SEEDS_BLOCKS * PRACTICE_SIZE;
+    if (size >= sizeof(PracticeSeedsHead)
+            && CARDRead(&info, Practice_SeedsBuffer(), size, 0) == CARD_RESULT_READY
+            && strncmp((char *)Practice_SeedsBuffer(), "MLS2", 4) == 0)
+        stc_seeds_size = size;
+    CARDClose(&info);
+}
+
+int Practice_Seeds(const char *trial, const u32 **rows, u32 *step)
+{
+    PracticeSeedsHead *h = (PracticeSeedsHead *)Practice_SeedsBuffer();
+    *rows = NULL;
+    *step = 0;
+    if (!stc_practice_on || stc_seeds_size == 0 || trial == NULL)
+        return 0;
+    int n = h->n < SEEDS_TRIALS ? h->n : SEEDS_TRIALS;
+    for (int i = 0; i < n; i++) {
+        PracticeSeedsTrial *t = &h->trials[i];
+        if (strncmp(t->trial, trial, sizeof(t->trial) - 1) != 0)
+            continue;
+        u32 stored = t->step ? 1 : t->n;
+        if (t->n == 0 || t->at < sizeof(PracticeSeedsHead) || (t->at & 3)
+                || t->at + stored * 4 > stc_seeds_size)
+            return 0;
+        *rows = (const u32 *)(Practice_SeedsBuffer() + t->at);
+        *step = t->step;
+        return t->n;
+    }
+    return 0;
+}
 // Runs at the end of the boot memory card screen, which has just asked for the
 // main menu. With a request on the card, ask for Event Mode instead, with the
 // event already picked - its CSS is the first thing that comes up.
@@ -627,6 +696,7 @@ void Practice_Boot(void)
             stc_fileno[i] = s->kind == PRACTICE_TRIAL ? Practice_FindFile(0, s->target) : -1;
         }
         Practice_RingBoot();
+        Practice_SeedsBoot();
     }
     Practice_Unmount(0);
     if (!valid)

@@ -4925,6 +4925,8 @@ GOBJ *Record_Init()
     GOBJ *rec_gobj = GObj_Create(0, 7, 0);
     // Add per frame process
     GObj_AddProc(rec_gobj, Record_Think, 3);
+    // the recorded seed at the frame's start (Record_Seed)
+    GObj_AddProc(rec_gobj, Record_Seed, 0);
 
     evMenu *menuAssets = event_vars->menu_assets;
     JOBJ *playback = JOBJ_LoadJoint(menuAssets->playback);
@@ -5118,6 +5120,39 @@ void Record_GX(GOBJ *gobj, int pass)
     }
 
     GXLink_Common(gobj, pass);
+}
+
+// The game's random seed as the recording's game had it at each frame
+// (MLSEEDS on the card): put back at the start of each played-back frame, where
+// Slippi records it (a proc at priority 0 of a p_link 7 object, as its
+// SendFrameStart; this one runs after Event_IncTimer, so it sees the frame
+// Record_Think will), and where Slippi Online sets it in the original game.
+// Every random roll of the frame then comes out as it did whenever the frame
+// draws the same before it - on playback always, after a takeover whenever
+// the same draws come first in its frame. Past the recording the game's own
+// stream goes on.
+static const u32 *stc_seed_rows = NULL;
+static int stc_seed_n = 0;          // recording frames with a seed, from 1
+static u32 stc_seed_step = 0;       // not 0: frame k's seed is rows[0] + (k - 1) * step
+
+void Record_Seed(GOBJ *rec_gobj)
+{
+    if (rec_state->is_exist != 1 || stc_seed_n <= 0)
+        return;
+    int f = event_vars->game_timer - rec_state->frame;
+    if (f < 1 || f > stc_seed_n)
+        return;
+    **stc_rng_seed = stc_seed_step ? stc_seed_rows[0] + (u32)(f - 1) * stc_seed_step
+                                   : stc_seed_rows[f - 1];
+}
+
+// the seeds the card has for a Trial, or none
+static void Lab_SeedsFor(const char *trial)
+{
+    stc_seed_rows = NULL;
+    stc_seed_step = 0;
+    stc_seed_n = event_vars->Practice_Seeds == NULL || trial == NULL
+        ? 0 : event_vars->Practice_Seeds(trial, &stc_seed_rows, &stc_seed_step);
 }
 
 void Record_Think(GOBJ *rec_gobj)
@@ -7668,6 +7703,7 @@ static void Trials_Begin(void)
     // its demo and took the moves of the loop before as its checklist.
     stc_trial_frames = 0;
     stc_trial_cut = false;
+    Lab_SeedsFor(stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : NULL);
     Record_LoadSavestate(rec_state);
     Trials_HUDShow(true);
     Trials_HUDBuild();
@@ -8394,6 +8430,7 @@ void Trials_ChangeMode(GOBJ *menu_gobj, int value)
     }
     stc_trial_mode = value;
     if (value == TRIAL_OFF) {
+        Lab_SeedsFor(NULL);
         Trials_HUDShow(false);
         // (a lead-in's Ready kept your side on its recording: the Lab's again)
         Trials_LeadEnd();

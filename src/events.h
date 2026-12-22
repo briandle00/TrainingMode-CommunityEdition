@@ -313,6 +313,10 @@ typedef struct EventVars
     // ...and a Trial attempt played in Practice: not counted, only how many
     // (version 7)
     void (*Practice_Unscored)(void);
+    // ...and the game's recorded random seed of each frame of a Trial's
+    // recording (MLSEEDS on the card): how many frames (0: none), their seeds,
+    // and a step (not 0: frame k's seed is rows[0] + (k - 1) * step)
+    int (*Practice_Seeds)(const char *trial, const u32 **rows, u32 *step);
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)
