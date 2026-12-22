@@ -3761,8 +3761,9 @@ int Update_CheckPause()
     HSD_Update *update = stc_hsd_update;
     int isChange = 0;
 
-    // get their pad
-    int controller = Fighter_GetControllerPort(stc_hmn_controller);
+    // get their pad (stc_hmn_controller is the human's controller port
+    // already: Fighter_GetControllerPort takes a player slot)
+    int controller = stc_hmn_controller;
     HSD_Pad *pad = PadGetMaster(controller);
 
     // (every frame, paused or not: before this frame is drawn)
