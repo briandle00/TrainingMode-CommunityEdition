@@ -233,6 +233,9 @@ typedef struct RNGControl
     u8 luigi_misfire;   // 0x2
     u8 gnw_hammer;      // 0x3
     u8 nana_throw;      // 0x4
+    // a played-back Trial's recorded seed, put back at each fighter's input
+    // point too (ASM Recorded Seed.asm at 8006ad10; lab.c Lab_SeedHook)
+    void (*seed_hook)(GOBJ *fighter);   // 0x8
 } RNGControl;
 
 typedef struct HUDCamData {
@@ -315,8 +318,9 @@ typedef struct EventVars
     void (*Practice_Unscored)(void);
     // ...and the game's recorded random seed of each frame of a Trial's
     // recording (MLSEEDS on the card): how many frames (0: none), their seeds,
-    // and a step (not 0: frame k's seed is rows[0] + (k - 1) * step)
-    int (*Practice_Seeds)(const char *trial, const u32 **rows, u32 *step);
+    // a step (not 0: frame k's seed is rows[0] + (k - 1) * step), and per
+    // frame the draws from its start to the first fighter's input (255: none)
+    int (*Practice_Seeds)(const char *trial, const u32 **rows, u32 *step, const u8 **draws);
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)

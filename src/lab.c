@@ -5123,46 +5123,90 @@ void Record_GX(GOBJ *gobj, int pass)
 }
 
 // The game's random seed as the recording's game had it at each frame
-// (MLSEEDS on the card): put back at the start of each played-back frame, where
-// Slippi records it (a proc at priority 0 of a p_link 7 object, as its
-// SendFrameStart; this one runs after Event_IncTimer, so it sees the frame
-// Record_Think will), and where Slippi Online sets it in the original game.
+// (MLSEEDS on the card), put back twice a played-back frame:
+// - at its start, where Slippi records it (a proc at priority 0 of a p_link 7
+//   object, as its SendFrameStart; this one runs after Event_IncTimer, so it
+//   sees the frame Record_Think will), and where Slippi Online sets it in the
+//   original game: the stage's, items' and effects' draws before the fighters
+//   come out as recorded;
+// - at the first fighter's input point (ASM Recorded Seed.asm at
+//   Fighter_Spaghetti_8006AD10), as the game had it there: the frame-start
+//   seed moved on by the draws the game made before it (the file's draw count
+//   of the frame), so draws the Lab makes of its own before the fighters (a
+//   restart's slot and mirror rolls, a part of the stage it removed) never
+//   reach the fighters' rolls.
 // Every random roll of the frame then comes out as it did whenever the frame
 // draws the same before it - on playback always, after a takeover whenever
 // the same draws come first in its frame. Past the recording the game's own
 // stream goes on.
 static const u32 *stc_seed_rows = NULL;
+static const u8 *stc_seed_draws = NULL;
 static int stc_seed_n = 0;          // recording frames with a seed, from 1
 static u32 stc_seed_step = 0;       // not 0: frame k's seed is rows[0] + (k - 1) * step
 static int stc_seed_shift = 0;      // frames the recording's state was re-saved on by (Record_RemakeState)
+static int stc_seed_frame = 0;      // the frame the fighters' input point puts back (Record_Think)
+static int stc_seed_due = false;    // ...not put back yet this frame
+
+// the recording frame now, from 1 (0 or less, or past the seeds: none)
+static int Lab_SeedFrame(void)
+{
+    // (the CPU's recording re-timed to your hits plays its frames later or
+    // earlier: the seed is the one of the frame it plays, as its rolls are
+    // the ones still the recording's)
+    int f = event_vars->game_timer - rec_state->frame + stc_seed_shift - Trials_CPUShift();
+    return f >= 1 && f <= stc_seed_n ? f : 0;
+}
+
+static u32 Lab_SeedOf(int f)
+{
+    return stc_seed_step ? stc_seed_rows[0] + (u32)(f - 1) * stc_seed_step
+                         : stc_seed_rows[f - 1];
+}
 
 void Record_Seed(GOBJ *rec_gobj)
 {
     if (rec_state->is_exist != 1 || stc_seed_n <= 0)
         return;
-    // (the CPU's recording re-timed to your hits plays its frames later or
-    // earlier: the seed is the one of the frame it plays, as its rolls are
-    // the ones still the recording's)
-    int f = event_vars->game_timer - rec_state->frame + stc_seed_shift - Trials_CPUShift();
-    if (f < 1 || f > stc_seed_n)
+    int f = Lab_SeedFrame();
+    if (f)
+        **stc_rng_seed = Lab_SeedOf(f);
+}
+
+static void Lab_SeedHook(GOBJ *fighter)
+{
+    if (!stc_seed_due)
         return;
-    **stc_rng_seed = stc_seed_step ? stc_seed_rows[0] + (u32)(f - 1) * stc_seed_step
-                                   : stc_seed_rows[f - 1];
+    stc_seed_due = false;
+    int f = stc_seed_frame;
+    if (f < 1 || f > stc_seed_n || stc_seed_draws == NULL || stc_seed_draws[f - 1] == 255)
+        return;
+    u32 s = Lab_SeedOf(f);
+    for (int k = stc_seed_draws[f - 1]; k > 0; k--)
+        s = s * 214013 + 2531011;
+    **stc_rng_seed = s;
 }
 
 // the seeds the card has for a Trial, or none
 static void Lab_SeedsFor(const char *trial)
 {
     stc_seed_rows = NULL;
+    stc_seed_draws = NULL;
     stc_seed_step = 0;
     stc_seed_shift = 0;
+    stc_seed_due = false;
     stc_seed_n = event_vars->Practice_Seeds == NULL || trial == NULL
-        ? 0 : event_vars->Practice_Seeds(trial, &stc_seed_rows, &stc_seed_step);
+        ? 0 : event_vars->Practice_Seeds(trial, &stc_seed_rows, &stc_seed_step, &stc_seed_draws);
+    event_vars->rng->seed_hook = stc_seed_n > 0 && stc_seed_draws != NULL ? Lab_SeedHook : NULL;
 }
 
 void Record_Think(GOBJ *rec_gobj)
 {
     if (rec_state->is_exist != 1) return;
+
+    // (before the fighters read this frame's input: Record_Think's proc runs
+    // ahead of theirs)
+    stc_seed_frame = stc_seed_n > 0 ? Lab_SeedFrame() : 0;
+    stc_seed_due = stc_seed_frame > 0;
 
     GOBJ *cpu = Fighter_GetGObj(1);
     FighterData *cpu_data = cpu->userdata;

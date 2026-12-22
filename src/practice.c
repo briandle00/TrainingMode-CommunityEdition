@@ -605,11 +605,13 @@ static void Practice_RingBoot(void)
 }
 
 // The game's random seeds for the request's Trials (MLSEEDS, a file of its
-// own beside the request): "MLS2", a count, a row per Trial (its name, where
-// its seeds start in the file, how many frames, a step), then the seeds: one
-// a recording frame, or one alone when the step makes the rest (Slippi Online
-// sets frame k's seed to the first one's + k * 0x10000). Read whole at boot;
-// lab.c puts them back while a Trial plays.
+// own beside the request): "MLS3", a count, a row per Trial (its name, where
+// its seeds start in the file, how many frames, a step, where its draw counts
+// start), then the seeds: one a recording frame, or one alone when the step
+// makes the rest (Slippi Online sets frame k's seed to the first one's + k *
+// 0x10000); and a byte a frame: the draws the game made from the frame's start
+// to the first fighter's input (255: not known). Read whole at boot; lab.c
+// puts them back while a Trial plays.
 #define SEEDS_FILENAME "MLSEEDS"
 #define SEEDS_BLOCKS 4
 #define SEEDS_TRIALS 16
@@ -619,6 +621,7 @@ typedef struct PracticeSeedsTrial
     u32 at;
     u32 n;              // recording frames with a seed
     u32 step;           // not 0: one seed stored, frame k's = it + (k - 1) * step
+    u32 draws_at;       // n bytes: the draws to the first fighter's input
 } PracticeSeedsTrial;
 typedef struct PracticeSeedsHead
 {
@@ -646,16 +649,17 @@ static void Practice_SeedsBoot(void)
         size = SEEDS_BLOCKS * PRACTICE_SIZE;
     if (size >= sizeof(PracticeSeedsHead)
             && CARDRead(&info, Practice_SeedsBuffer(), size, 0) == CARD_RESULT_READY
-            && strncmp((char *)Practice_SeedsBuffer(), "MLS2", 4) == 0)
+            && strncmp((char *)Practice_SeedsBuffer(), "MLS3", 4) == 0)
         stc_seeds_size = size;
     CARDClose(&info);
 }
 
-int Practice_Seeds(const char *trial, const u32 **rows, u32 *step)
+int Practice_Seeds(const char *trial, const u32 **rows, u32 *step, const u8 **draws)
 {
     PracticeSeedsHead *h = (PracticeSeedsHead *)Practice_SeedsBuffer();
     *rows = NULL;
     *step = 0;
+    *draws = NULL;
     if (!stc_practice_on || stc_seeds_size == 0 || trial == NULL)
         return 0;
     int n = h->n < SEEDS_TRIALS ? h->n : SEEDS_TRIALS;
@@ -669,6 +673,8 @@ int Practice_Seeds(const char *trial, const u32 **rows, u32 *step)
             return 0;
         *rows = (const u32 *)(Practice_SeedsBuffer() + t->at);
         *step = t->step;
+        if (t->draws_at >= sizeof(PracticeSeedsHead) && t->draws_at + t->n <= stc_seeds_size)
+            *draws = Practice_SeedsBuffer() + t->draws_at;
         return t->n;
     }
     return 0;
