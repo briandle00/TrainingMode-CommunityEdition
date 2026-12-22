@@ -6190,6 +6190,24 @@ void Record_RerollSlotRNG(void) {
     }
 }
 
+// A load from Record_Think (the playback's end, an auto restore) is ahead of
+// the fighters' procs: they then play one frame from the state - the
+// recording past its end, so no inputs, and the recording's count one on -
+// before Ready holds the game, and a watch or attempt from there started a
+// frame on from the state with every button let go (Peach's float ended).
+// A first load, the card's, is made with the game held and plays none. So
+// Ready's first held frame puts the state back as it was loaded, before any
+// proc runs (Record_ReloadHeld, from Trials_PauseCheck).
+static Savestate_v1 *stc_loaded_state = NULL;  // what Record_Restart last loaded, and how
+static int stc_loaded_flags = 0;
+static int stc_reload_due = false;
+static float stc_loaded_pct[2];                // the fighters' percent as loaded (and rerolled)
+static void Record_LoadedPercent(void)
+{
+    for (int i = 0; i < 2; i++)
+        stc_loaded_pct[i] = ((FighterData *)Fighter_GetGObj(i)->userdata)->dmg.percent;
+}
+
 void Record_Restart(Savestate_v1 *savestate, int flags) {
     int mirror = LabOptions_Record[OPTREC_MIRRORED_PLAYBACK].val;
     if (mirror == OPTMIRROR_RANDOM)
@@ -6221,12 +6239,41 @@ void Record_Restart(Savestate_v1 *savestate, int flags) {
     // the items held on the recording's first frame (none on any other state)
     if (savestate == rec_state)
         Lab_HeldGive();
+    stc_loaded_state = savestate;
+    stc_loaded_flags = flags;
+    stc_reload_due = true;
+    Record_LoadedPercent();
     Trials_OnRestore();
+}
+
+// the state Record_Restart loaded, again, as it loaded it (no frame played
+// from it: see stc_loaded_state); the slot chances' percent
+// (Record_RerollSlotRNG) stays, as it was put on top of the state - not as
+// the played frame left it (a loaded state's damage still to be added, a
+// frame's, is in the state again)
+static void Record_ReloadHeld(void)
+{
+    if (!stc_reload_due || stc_loaded_state == NULL || stc_loaded_state->is_exist != 1)
+        return;
+    stc_reload_due = false;
+    event_vars->Savestate_Load_v1(stc_loaded_state, stc_loaded_flags | Savestate_Silent);
+    if (stc_loaded_state == rec_state)
+        Lab_HeldGive();
+    for (int i = 0; i < 2; i++) {
+        FighterData *fd = Fighter_GetGObj(i)->userdata;
+        if (fd->dmg.percent != stc_loaded_pct[i]) {
+            fd->dmg.percent = stc_loaded_pct[i];
+            Fighter_SetHUDDamage(i, stc_loaded_pct[i]);
+        }
+    }
+    event_vars->game_timer = rec_state->frame;
+    rec_data.restore_timer = 0;
 }
 
 void Record_LoadSavestate(Savestate_v1 *savestate) {
     Record_Restart(savestate, 0);
     Record_RerollSlotRNG();
+    Record_LoadedPercent();
 }
 
 
@@ -7998,13 +8045,16 @@ int Trials_PauseCheck(int paused, HSD_Pad *pad)
         return -1;
     int input = Trials_PadMoved(pad);
     if (!paused) {
-        // the moment has just started over: hold it, unless you're already moving
+        // the moment has just started over: hold it, unless you're already
+        // moving - from the state as loaded either way (Record_ReloadHeld)
+        Record_ReloadHeld();
         if (input) {
             Trials_AttemptStart();
             return 0;
         }
         return 1;
     }
+    stc_reload_due = false;                 // (held since the load: no frame played from it)
     if (pad->down & HSD_BUTTON_DPAD_DOWN) {
         stc_trial_ddown_taken = true;       // (not also the player's Frame Advance)
         Trials_WatchStart(TRIAL_WATCH_REAL);
