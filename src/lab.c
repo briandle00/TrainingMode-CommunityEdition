@@ -5140,7 +5140,10 @@ void Record_Seed(GOBJ *rec_gobj)
 {
     if (rec_state->is_exist != 1 || stc_seed_n <= 0)
         return;
-    int f = event_vars->game_timer - rec_state->frame + stc_seed_shift;
+    // (the CPU's recording re-timed to your hits plays its frames later or
+    // earlier: the seed is the one of the frame it plays, as its rolls are
+    // the ones still the recording's)
+    int f = event_vars->game_timer - rec_state->frame + stc_seed_shift - Trials_CPUShift();
     if (f < 1 || f > stc_seed_n)
         return;
     **stc_rng_seed = stc_seed_step ? stc_seed_rows[0] + (u32)(f - 1) * stc_seed_step
