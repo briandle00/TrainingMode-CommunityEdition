@@ -7268,7 +7268,7 @@ static void Trials_HUDBuild(void)
         sprintf(label, "Moment");
     // L: a watch of your game taken over
     if (stc_trial_taken) {
-        sprintf(info, "Took over - free play");
+        sprintf(info, "Free Play");
         n++;
         goto rows_done;
     }
@@ -7387,8 +7387,8 @@ rows_done:
     // J: playing on after the result: what to press, under it
     if (Trials_KeptRowsN() > 0 && n + Trials_KeptRowsN() <= TRIAL_HUD_ROWS + 2) {
         int watch = stc_trial_watching == TRIAL_WATCH_REAL;     // (L)
-        sprintf(stc_trial_panel[n].label, watch ? "Move:" : "D-Down:");
-        sprintf(stc_trial_panel[n].info, watch ? "Take over" : "Reset");
+        sprintf(stc_trial_panel[n].label, watch ? "Any Input:" : "D-Down:");
+        sprintf(stc_trial_panel[n].info, watch ? "Take Over" : "Reset");
         n++;
     }
     for (int i = 0; i < n; i++) {
