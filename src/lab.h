@@ -16,7 +16,10 @@ static EventMenu LabMenu_CharacterRng;
 static EventMenu LabMenu_CPU;
 static EventMenu LabMenu_AdvCounter;
 static EventMenu LabMenu_Record;
+static EventMenu LabMenu_Trials;
 static EventMenu LabMenu_Tech;
+static EventMenu LabMenu_DIChances;
+static EventMenu LabMenu_AirChances;
 static EventMenu LabMenu_Combo;
 static EventMenu LabMenu_Stage_FOD;
 static EventMenu LabMenu_CustomOSDs;
@@ -790,6 +793,7 @@ static CPUAction *Lab_CPUActions[] = {
     Lab_CPUActionSlotRandom,
     Lab_CPUActionRandomAdv,
     Lab_CPUActionRandom,
+    0, // CPUACT_CHANCES: never performed, GetCounterInfo picks the action
 };
 
 enum CPU_ACTIONS
@@ -849,6 +853,7 @@ enum CPU_ACTIONS
     CPUACT_SLOT_RANDOM,
     CPUACT_RANDOMADV,
     CPUACT_RANDOM,
+    CPUACT_CHANCES, // Counter Action (Air) by the Air Chances (GetCounterInfo picks one)
 
     CPUACT_COUNT // total number of counter actions
 };
@@ -858,12 +863,12 @@ enum CPU_ACTIONS
 
 static u8 CPUCounterActionsGround[] = {CPUACT_NONE, CPUACT_SPOTDODGE, CPUACT_SHIELD, CPUACT_RUNUPGRAB, CPUACT_UPB, CPUACT_SIDEBTOWARD, CPUACT_SIDEBAWAY, CPUACT_DOWNB, CPUACT_NEUTRALB, CPUACT_USMASH, CPUACT_DSMASH, CPUACT_FSMASH, CPUACT_ROLLAWAY, CPUACT_ROLLTOWARDS, CPUACT_ROLLRDM, CPUACT_NAIR, CPUACT_FAIR, CPUACT_DAIR, CPUACT_BAIR, CPUACT_UAIR, CPUACT_JAB, CPUACT_FTILT, CPUACT_UTILT, CPUACT_DTILT, CPUACT_DASHATTACK, CPUACT_SHORTHOP, CPUACT_FULLHOP, CPUACT_WAVEDASH_AWAY, CPUACT_WAVEDASH_TOWARDS, CPUACT_WAVEDASH_DOWN, CPUACT_DASH_AWAY, CPUACT_DASH_TOWARDS, SLOT_ACTIONS, CPUACT_RANDOMADV, CPUACT_RANDOM};
 
-static u8 CPUCounterActionsAir[] = {CPUACT_NONE, CPUACT_AIRDODGE, CPUACT_JUMPAWAY, CPUACT_JUMPTOWARDS, CPUACT_JUMPNEUTRAL, CPUACT_UPB, CPUACT_SIDEBTOWARD, CPUACT_SIDEBAWAY, CPUACT_DOWNB, CPUACT_NEUTRALB, CPUACT_NAIR, CPUACT_FAIR, CPUACT_DAIR, CPUACT_BAIR, CPUACT_UAIR, CPUACT_FFTUMBLE, CPUACT_FFWIGGLE, SLOT_ACTIONS, CPUACT_RANDOMADV, CPUACT_RANDOM};
+static u8 CPUCounterActionsAir[] = {CPUACT_NONE, CPUACT_AIRDODGE, CPUACT_JUMPAWAY, CPUACT_JUMPTOWARDS, CPUACT_JUMPNEUTRAL, CPUACT_UPB, CPUACT_SIDEBTOWARD, CPUACT_SIDEBAWAY, CPUACT_DOWNB, CPUACT_NEUTRALB, CPUACT_NAIR, CPUACT_FAIR, CPUACT_DAIR, CPUACT_BAIR, CPUACT_UAIR, CPUACT_FFTUMBLE, CPUACT_FFWIGGLE, SLOT_ACTIONS, CPUACT_RANDOMADV, CPUACT_RANDOM, CPUACT_CHANCES};
 
 static u8 CPUCounterActionsShield[] = {CPUACT_NONE, CPUACT_GRAB, CPUACT_SHORTHOP, CPUACT_FULLHOP, CPUACT_SPOTDODGE, CPUACT_ROLLAWAY, CPUACT_ROLLTOWARDS, CPUACT_ROLLRDM, CPUACT_USMASHOOS, CPUACT_UPB, CPUACT_DOWNB, CPUACT_NAIR, CPUACT_FAIR, CPUACT_DAIR, CPUACT_BAIR, CPUACT_UAIR, CPUACT_WAVEDASH_AWAY, CPUACT_WAVEDASH_TOWARDS, CPUACT_WAVEDASH_DOWN, SLOT_ACTIONS, CPUACT_RANDOMADV, CPUACT_RANDOM};
 
 static const char *LabValues_CounterGround[] = {"None", "Spotdodge", "Shield", "Grab", "Up B", "Side B Toward", "Side B Away", "Down B", "Neutral B", "Up Smash", "Down Smash", "Forward Smash", "Roll Away", "Roll Towards", "Roll Random", "Neutral Air", "Forward Air", "Down Air", "Back Air", "Up Air", "Jab", "Forward Tilt", "Up Tilt", "Down Tilt", "Dash Attack", "Short Hop", "Full Hop", "Wavedash Away", "Wavedash Towards", "Wavedash Down", "Dash Back", "Dash Through", SLOT_NAMES, "Random Advanced", "Random"};
-static const char *LabValues_CounterAir[] = {"None", "Airdodge", "Jump Away", "Jump Towards", "Jump Neutral", "Up B", "Side B Toward", "Side B Away", "Down B", "Neutral B", "Neutral Air", "Forward Air", "Down Air", "Back Air", "Up Air", "Tumble Fastfall", "Wiggle Fastfall", SLOT_NAMES, "Random Advanced", "Random"};
+static const char *LabValues_CounterAir[] = {"None", "Airdodge", "Jump Away", "Jump Towards", "Jump Neutral", "Up B", "Side B Toward", "Side B Away", "Down B", "Neutral B", "Neutral Air", "Forward Air", "Down Air", "Back Air", "Up Air", "Tumble Fastfall", "Wiggle Fastfall", SLOT_NAMES, "Random Advanced", "Random", "Chances"};
 static const char *LabValues_CounterShield[] = {"None", "Grab", "Short Hop", "Full Hop", "Spotdodge", "Roll Away", "Roll Towards", "Roll Random", "Up Smash", "Up B", "Down B", "Neutral Air", "Forward Air", "Down Air", "Back Air", "Up Air", "Wavedash Away", "Wavedash Towards", "Wavedash Down", SLOT_NAMES, "Random Advanced", "Random"};
 
 static u8 CPUCounterActionsGroundRandom[] = {CPUACT_SPOTDODGE, CPUACT_RUNUPGRAB, CPUACT_FSMASH, CPUACT_ROLLRDM, CPUACT_NAIR, CPUACT_FAIR, CPUACT_JAB, CPUACT_FTILT, CPUACT_DTILT, CPUACT_DASHATTACK, CPUACT_DASH_AWAY, CPUACT_DASH_TOWARDS};
@@ -880,6 +885,7 @@ enum lab_option
     OPTLAB_CPU_OPTIONS,
     OPTLAB_COMBO_OPTIONS,
     OPTLAB_RECORD_OPTIONS,
+    OPTLAB_TRIALS,
     OPTLAB_INFODISP_HMN,
     OPTLAB_INFODISP_CPU,
     OPTLAB_CHAR_RNG,
@@ -918,6 +924,13 @@ static EventOption LabOptions_Main[OPTLAB_COUNT] = {
         .menu = &LabMenu_Record,
         .name = "Recording",
         .desc = {"Record and playback inputs."},
+    },
+    {
+        .kind = OPTKIND_MENU,
+        .menu = &LabMenu_Trials,
+        .name = "Moments",
+        .desc = {"A moment from zekku: how it plays,",
+                 "Restart, and the others of a set."},
     },
     {
         .kind = OPTKIND_MENU,
@@ -2008,6 +2021,7 @@ enum cpu_tdi
     CPUTDI_DOWNAWAY,
     CPUTDI_TOWARDCENTER,
     CPUTDI_SLIDEOFF,
+    CPUTDI_CHANCES, // by the DI Chances
     CPUTDI_NUM,
 
     CPUTDI_COUNT
@@ -2133,6 +2147,7 @@ enum cpu_option
     OPTCPU_TDI,
     OPTCPU_SLIDEOFFELSE,
     OPTCPU_CUSTOMTDI,
+    OPTCPU_DICHANCES,
     OPTCPU_SDINUM,
     OPTCPU_SDIDIR,
     OPTCPU_SDIGROUNDELSE,
@@ -2140,6 +2155,7 @@ enum cpu_option
     OPTCPU_BEHAVE,
     OPTCPU_CTRGRND,
     OPTCPU_CTRAIR,
+    OPTCPU_AIRCHANCES,
     OPTCPU_CTRSHIELD,
     OPTCPU_CTRFRAMES,
     OPTCPU_CTRADV,
@@ -2160,7 +2176,7 @@ enum cpu_option
 static const char *LabValues_Shield[] = {"Off", "On Until Hit", "On"};
 static const char *LabValues_ShieldDir[] = {"Neutral", "Up", "Towards", "Down", "Away"};
 static const char *LabValues_CPUBehave[] = {"Stand", "Shield", "Crouch", "Jump", "Powershield"};
-static const char *LabValues_TDI[] = {"Random", "Inwards", "Outwards", "Natural", "Custom", "Random Custom", "None", "Slight Random", "Slight Towards", "Down and Away", "Toward Center", "Slide Off"};
+static const char *LabValues_TDI[] = {"Random", "Inwards", "Outwards", "Natural", "Custom", "Random Custom", "None", "Slight Random", "Slight Towards", "Down and Away", "Toward Center", "Slide Off", "Chances"};
 static const char *LabValues_ASDI[] = {"Auto", "Away", "Towards", "Left", "Right", "Up", "Down"};
 static const char *LabValues_SDIDir[] = {"Auto", "Random", "Away", "Towards", "Left", "Right", "Up", "Down", "Toward Ground"};
 static const char *LabValues_Tech[] = {"Random", "In Place", "Away", "Towards", "None"};
@@ -2215,8 +2231,8 @@ static EventOption LabOptions_CPU[OPTCPU_COUNT] = {
     },
     {
         .kind = OPTKIND_STRING,
-        // every DI except Slide Off itself, which is last
-        .value_num = (sizeof(LabValues_TDI) / 4) - 1,
+        // every DI before Slide Off itself (Slide Off and Chances are last)
+        .value_num = (sizeof(LabValues_TDI) / 4) - 2,
         .name = "Slide Off Else",
         .desc = {"DI to use when the CPU is not stood right by",
                  "an edge to slide off."},
@@ -2228,6 +2244,13 @@ static EventOption LabOptions_CPU[OPTCPU_COUNT] = {
         .desc = {"Create custom trajectory DI values for the",
                  "CPU to perform."},
         .OnSelect = Lab_SelectCustomTDI,
+    },
+    {
+        .kind = OPTKIND_MENU,
+        .menu = &LabMenu_DIChances,
+        .name = "DI Chances",
+        .desc = {"How often the CPU DIs each way when",
+                 "Trajectory DI is Chances."},
     },
     {
         .kind = OPTKIND_INT,
@@ -2286,6 +2309,13 @@ static EventOption LabOptions_CPU[OPTCPU_COUNT] = {
         .desc = {"Select the action to be performed after an",
                  "airborne CPU's hitstun ends."},
         .values = LabValues_CounterAir,
+    },
+    {
+        .kind = OPTKIND_MENU,
+        .menu = &LabMenu_AirChances,
+        .name = "Air Chances",
+        .desc = {"How often the CPU picks each action when",
+                 "Counter Action (Air) is Chances."},
     },
     {
         .kind = OPTKIND_STRING,
@@ -2725,6 +2755,226 @@ static EventMenu LabMenu_Tech = {
     .name = "Tech Options",
     .option_num = sizeof(LabOptions_Tech) / sizeof(EventOption),
     .options = LabOptions_Tech,
+};
+
+// zekku edition, opponent prep: weighted choices. Each chance is a weight
+// (0-100, not a percent of the others): one is picked in proportion to all of
+// them, once a hit. All 0 is the option's own None.
+enum di_chance
+{
+    DICHANCE_TOWARD,
+    DICHANCE_AWAY,
+    DICHANCE_UP,
+    DICHANCE_DOWN,
+    DICHANCE_NONE,
+
+    DICHANCE_COUNT
+};
+
+static EventOption LabOptions_DIChances[DICHANCE_COUNT] = {
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "DI Toward Chance",
+        .desc = {"DI toward the opponent.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "DI Away Chance",
+        .desc = {"DI away from the opponent.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "DI Up Chance",
+        .desc = {"DI up.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "DI Down Chance",
+        .desc = {"DI down.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "DI None Chance",
+        .desc = {"No DI.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+};
+
+static EventMenu LabMenu_DIChances = {
+    .name = "DI Chances",
+    .option_num = sizeof(LabOptions_DIChances) / sizeof(EventOption),
+    .options = LabOptions_DIChances,
+};
+
+enum air_chance
+{
+    AIRCHANCE_WAIT,
+    AIRCHANCE_JUMPNEUTRAL,
+    AIRCHANCE_JUMPAWAY,
+    AIRCHANCE_JUMPTOWARD,
+    AIRCHANCE_AIRDODGE,
+    AIRCHANCE_NAIR,
+    AIRCHANCE_FAIR,
+    AIRCHANCE_BAIR,
+    AIRCHANCE_UAIR,
+    AIRCHANCE_DAIR,
+    AIRCHANCE_UPB,
+    AIRCHANCE_SIDEBTOWARD,
+    AIRCHANCE_SIDEBAWAY,
+    AIRCHANCE_DOWNB,
+    AIRCHANCE_NEUTRALB,
+
+    AIRCHANCE_COUNT
+};
+
+// each chance's action; Wait has none (the CPU holds still until it lands)
+static u8 AirChanceActions[AIRCHANCE_COUNT] = {
+    CPUACT_NONE, CPUACT_JUMPNEUTRAL, CPUACT_JUMPAWAY, CPUACT_JUMPTOWARDS, CPUACT_AIRDODGE,
+    CPUACT_NAIR, CPUACT_FAIR, CPUACT_BAIR, CPUACT_UAIR, CPUACT_DAIR,
+    CPUACT_UPB, CPUACT_SIDEBTOWARD, CPUACT_SIDEBAWAY, CPUACT_DOWNB, CPUACT_NEUTRALB,
+};
+
+static EventOption LabOptions_AirChances[AIRCHANCE_COUNT] = {
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Wait Chance",
+        .desc = {"Do nothing and drift until landing.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Jump Neutral Chance",
+        .desc = {"Jump straight up.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Jump Away Chance",
+        .desc = {"Jump away from the opponent.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Jump Toward Chance",
+        .desc = {"Jump toward the opponent.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Airdodge Chance",
+        .desc = {"Airdodge.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Nair Chance",
+        .desc = {"Neutral air.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Fair Chance",
+        .desc = {"Forward air.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Bair Chance",
+        .desc = {"Back air.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Uair Chance",
+        .desc = {"Up air.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Dair Chance",
+        .desc = {"Down air.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Up B Chance",
+        .desc = {"Up B.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Side B Toward Chance",
+        .desc = {"Side B toward the opponent.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Side B Away Chance",
+        .desc = {"Side B away from the opponent.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Down B Chance",
+        .desc = {"Down B.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+    {
+        .kind = OPTKIND_INT,
+        .value_num = 101,
+        .name = "Air Neutral B Chance",
+        .desc = {"Neutral B.",
+                 "Picked in proportion to all the chances here."},
+        .format = "%d",
+    },
+};
+
+static EventMenu LabMenu_AirChances = {
+    .name = "Air Chances",
+    .option_num = sizeof(LabOptions_AirChances) / sizeof(EventOption),
+    .options = LabOptions_AirChances,
 };
 
 // COMBO TRAINING MENU --------------------------------------------------------
@@ -3551,6 +3801,156 @@ static EventMenu LabMenu_Record = {
     .option_num = sizeof(LabOptions_Record) / sizeof(EventOption),
     .options = LabOptions_Record,
 };
+
+// TRIALS MENU ----------------------------------------------------------------
+// zekku edition. A recording imported from zekku is a moment from a real
+// game: the savestate is the position, the recordings are what happened next -
+// or what Phillip did instead. Watch Demo plays both recordings on a loop; the
+// moves the human side lands in it become the checklist. Try It gives you the
+// human side against the CPU's recording, and ticks the checklist off as the
+// same moves land in the same order (other hits in between are fine).
+//
+// On screen the menu and the card say Moments: what zekku sends is a moment of
+// a game, judged or not. The D-pad is the player's own, as in the Lab (Controls:
+// D-pad Left loads the state, Right saves one): Restart and the other moments of
+// a set are here - one row, "Moment 2/5", that left and right change as the
+// Lab's value rows do, shown only when the set has more than one moment
+// (Lab_UpdateOptionAvailability: the menu's last row).
+
+enum lab_trials_option
+{
+    OPTTRIAL_MODE,
+    OPTTRIAL_ONSUCCESS,
+    OPTTRIAL_AFTER,
+    OPTTRIAL_ATTEMPTS,
+    OPTTRIAL_RESTART,
+    OPTTRIAL_MOMENT,
+
+    OPTTRIAL_COUNT
+};
+
+enum lab_trial_onsuccess
+{
+    TRIAL_SUCCESS_REPEAT,
+    TRIAL_SUCCESS_NEXT,
+};
+
+// After the Result: the moment starts over (Reset), or play goes on from
+// where it is with the Lab's CPU (Keep Going)
+enum lab_trial_after
+{
+    TRIAL_AFTER_RESET,
+    TRIAL_AFTER_KEEP,
+};
+
+// Attempts: judged and shown either way; counted only when Scored
+enum lab_trial_attempts
+{
+    TRIAL_ATTEMPTS_PRACTICE,
+    TRIAL_ATTEMPTS_SCORED,
+};
+
+enum lab_trial_mode
+{
+    TRIAL_OFF,
+    TRIAL_DEMO,
+    TRIAL_TRY,
+
+    TRIAL_MODE_COUNT
+};
+
+static const char *LabValues_TrialMode[] = {"Off", "Watch Demo", "Try It"};
+static const char *LabValues_TrialOnSuccess[] = {"Repeat", "Next Moment"};
+static const char *LabValues_TrialAfter[] = {"Reset", "Keep Going"};
+static const char *LabValues_TrialAttempts[] = {"Practice", "Scored"};
+
+void Trials_ChangeMode(GOBJ *menu_gobj, int value);
+void Trials_ChangeAfter(GOBJ *menu_gobj, int value);
+void Trials_ChangeAttempts(GOBJ *menu_gobj, int value);
+int Trials_CountsChases(void);
+int Trials_Kept(void);
+int Trials_TakesDDown(void);
+void Trials_Restart(GOBJ *menu_gobj);
+void Trials_PlayerLoad(void);
+void Trials_ChangeMoment(GOBJ *menu_gobj, int value);
+// the Moment row's value, "2/5": the set's size is written in when the card is
+// read (Lab_UpdateOptionAvailability)
+static char stc_trial_moment_format[16] = "%d";
+void Trials_Think(GOBJ *hmn, GOBJ *cpu);
+void Trials_OnRestore(void);
+void Trials_OnMemcardLoad(int slot, int file_no);
+void Trials_Resume(int onload_bits);
+int Trials_On(void);
+int Trials_CPUShift(void);
+int Trials_CardUp(void);
+void Trials_SideArrows(void);
+void Trials_WatchMenu(void);
+int Trials_PauseCheck(int paused, HSD_Pad *pad);
+
+static EventOption LabOptions_Trials[OPTTRIAL_COUNT] = {
+    {
+        .kind = OPTKIND_STRING,
+        .name = "Mode",
+        .desc = {"Watch Demo: both recordings play, looping.",
+                 "Try It: you play against the CPU's",
+                 "recording, from the start, on repeat."},
+        .values = LabValues_TrialMode,
+        .value_num = countof(LabValues_TrialMode),
+        .OnChange = Trials_ChangeMode,
+    },
+    {
+        .kind = OPTKIND_STRING,
+        .name = "On Success",
+        .desc = {"Repeat: go again from the start.",
+                 "Next Moment: move on to the next one."},
+        .values = LabValues_TrialOnSuccess,
+        .value_num = countof(LabValues_TrialOnSuccess),
+    },
+    {
+        .kind = OPTKIND_STRING,
+        .name = "After the Result",
+        .desc = {"Reset: back to the start of the moment.",
+                 "Keep Going: play on from there, the CPU",
+                 "the Lab's. D-Pad Down: back to the start."},
+        .values = LabValues_TrialAfter,
+        .value_num = countof(LabValues_TrialAfter),
+        .OnChange = Trials_ChangeAfter,
+    },
+    {
+        .kind = OPTKIND_STRING,
+        .name = "Attempts",
+        .desc = {"Practice: judged and shown, not counted.",
+                 "Scored: every attempt counts.",
+                 "A change counts from the next attempt."},
+        .values = LabValues_TrialAttempts,
+        .value_num = countof(LabValues_TrialAttempts),
+        .val = TRIAL_ATTEMPTS_SCORED,
+        .OnChange = Trials_ChangeAttempts,
+    },
+    {
+        .kind = OPTKIND_FUNC,
+        .name = "Restart",
+        .desc = {"Back to the start of the moment."},
+        .OnSelect = Trials_Restart,
+    },
+    {
+        .kind = OPTKIND_INT,
+        .name = "Moment",
+        .desc = {"Left/Right: the other moments of the set."},
+        .format = stc_trial_moment_format,
+        .value_min = 1,
+        .value_num = 1,
+        .val = 1,
+        .OnChange = Trials_ChangeMoment,
+    },
+};
+
+static EventMenu LabMenu_Trials = {
+    .name = "Moments",
+    .option_num = countof(LabOptions_Trials),
+    .options = LabOptions_Trials,
+};
+
 
 // SLOT MANAGEMENT MENU --------------------------------------------------------------
 

@@ -396,6 +396,19 @@ void Ledgedash_HUDThink(LedgedashData *event_data, FighterData *hmn_data)
             sprintf(galint_text, "-");
         }
         event_data->hud.total_count++;
+        // zekku edition: the same count, for the practice results, with the
+        // GALINT left as the progress (the best is kept). The run: GALINT
+        // (negative: frames vulnerable, -99 past 24), the airdodge's angle x10
+        // (0 without one), and 0 - a ledgedash that got as far as landing
+        {
+            int galint = hmn_data->hurt.intang_frames.ledge > 0 ? hmn_data->hurt.intang_frames.ledge
+                : hmn_data->TM.vuln_frames < 25 ? -hmn_data->TM.vuln_frames : -99;
+            int angle = event_data->action_state.is_airdodge == 1
+                ? (int)(fabs(event_data->hud.airdodge_angle / M_1DEGREE) * 10) : 0;
+            event_vars->Practice_Detail(galint, angle, 0);
+        }
+        event_vars->Practice_Attempt(event_data->was_successful,
+                                     event_data->was_successful ? hmn_data->hurt.intang_frames.ledge : 0, 0);
         int success_count = event_data->hud.successful_count;
         int total_count = event_data->hud.total_count;
         float success_percent = (float)success_count/(float)total_count;
@@ -470,6 +483,10 @@ void Ledgedash_ResetThink(LedgedashData *event_data, GOBJ *hmn)
 
             // update counter hud
             event_data->hud.total_count++;
+            // zekku edition: a miss before landing: why, 1 died, 2 airdodge
+            // ran out, 3 a ledge action, 4 on the ground some other way
+            event_vars->Practice_Detail(0, 0, dead ? 1 : missed_airdodge ? 2 : ledge_action ? 3 : 4);
+            event_vars->Practice_Attempt(false, 0, 0);
             int success_count = event_data->hud.successful_count;
             int total_count = event_data->hud.total_count;
             float success_percent = (float)success_count/(float)total_count;

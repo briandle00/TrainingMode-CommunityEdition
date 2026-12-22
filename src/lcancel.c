@@ -293,6 +293,12 @@ void LCancel_Think(LCancelData *event_data, FighterData *hmn_data)
     if (hmn_data->phys.self_vel.Y < 0 && !event_data->fastfell)
         event_data->fastfall_frame++;
 
+    // zekku edition: did this aerial connect (the practice run's "hit")
+    static int practice_aerial_hit = 0;
+    if (hmn_data->state_id >= ASID_ATTACKAIRN && hmn_data->state_id <= ASID_ATTACKAIRLW
+            && hmn_data->flags.hitlag)
+        practice_aerial_hit = 1;
+
     if (IsAerialLandingState(hmn_data->state_id) && hmn_data->state.frame == 0) {
         // Record L input timing on the first frame of aerial landing
         bool lcancel = hmn_data->input.timer_trigger_any_ignore_hitlag < 7;
@@ -328,6 +334,31 @@ void LCancel_Think(LCancelData *event_data, FighterData *hmn_data)
             event_data->success = -1;
             SFX_PlayCommon(3);
         }
+        // zekku edition: the same count, for the practice results, with the
+        // press nearest the window (the last one at or before landing, else the
+        // first after) as frames from the landing frame - the window is -6..0 -
+        // the aerial's landing state, and flags: 1 edge cancel, 2 no press,
+        // 4 the aerial hit, 8 fastfalled
+        {
+            int land_f = event_data->land_frame;
+            int offset = 0, found = 0;
+            for (int i = 0; i < event_data->lrz_input_count; ++i) {
+                int f = event_data->lrz_input_frame[i];
+                if (f <= land_f || !found) {
+                    offset = f - land_f;
+                    found = 1;
+                }
+                if (f > land_f)
+                    break;
+            }
+            int flags = (is_edge_cancel ? 1 : 0) | (event_data->lrz_input_count == 0 ? 2 : 0)
+                | (practice_aerial_hit ? 4 : 0) | (event_data->fastfell ? 8 : 0);
+            int landing = IsAerialLandingState(hmn_data->state_id)
+                ? hmn_data->state_id : hmn_data->TM.state_prev[0];
+            event_vars->Practice_Detail(offset, landing, flags);
+            practice_aerial_hit = 0;
+        }
+        event_vars->Practice_Attempt(event_data->success > 0, 0, 0);
 
         // update timing text
         if (is_edge_cancel) {

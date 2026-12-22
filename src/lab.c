@@ -1188,6 +1188,14 @@ void Lab_Exit(GOBJ *menu)
     Match_EndVS();
 }
 
+// the info display's draw: nothing while the Ready card is up
+static void InfoDisplay_GX(GOBJ *gobj, int pass)
+{
+    if (Trials_CardUp())
+        return;
+    GXLink_Common(gobj, pass);
+}
+
 // Event Functions
 GOBJ *InfoDisplay_Init(int ply)
 {
@@ -1202,7 +1210,7 @@ GOBJ *InfoDisplay_Init(int ply)
     // Add to gobj
     GObj_AddObject(idGOBJ, 3, menu);
     // Add gxlink
-    GObj_AddGXLink(idGOBJ, GXLink_Common, GXLINK_INFDISP, GXPRI_INFDISP);
+    GObj_AddGXLink(idGOBJ, InfoDisplay_GX, GXLINK_INFDISP, GXPRI_INFDISP);
     // Save pointers to corners
     JOBJ *corners[4];
     JOBJ_GetChild(menu, corners, 2, 3, 4, 5, -1);
@@ -2596,6 +2604,80 @@ static int Lab_SDITowardGround(LabData *eventData, FighterData *cpu_data)
 
 static void Lab_ComboProfileOnHit(FighterData *cpu_data);
 
+// zekku edition, opponent prep -----------------------------------------
+//
+// The Air Chances' pick for the current hit (GetCounterInfo), made once a hit:
+// CPUOnHit clears it. Wait (no action) leaves the CPU holding still in the
+// air until it lands, instead of the recovery logic a CPU in the air with
+// nothing to do gets otherwise (it jumped out of every low-percent throw).
+static int stc_chance_picked = false;
+static int stc_chance_action = CPUACT_NONE;
+static int stc_chance_wait = false;
+
+// weights -> the index picked in proportion, or -1 when they are all 0
+static int Lab_PickWeighted(EventOption *opts, int n)
+{
+    int total = 0;
+    for (int i = 0; i < n; i++)
+        total += opts[i].val > 0 ? opts[i].val : 0;
+    if (total <= 0)
+        return -1;
+    int roll = HSD_Randi(total);
+    for (int i = 0; i < n; i++) {
+        int w = opts[i].val > 0 ? opts[i].val : 0;
+        if (roll < w)
+            return i;
+        roll -= w;
+    }
+    return n - 1;
+}
+
+static int Lab_AirChanceAction(void)
+{
+    if (!stc_chance_picked) {
+        stc_chance_picked = true;
+        int i = Lab_PickWeighted(LabOptions_AirChances, AIRCHANCE_COUNT);
+        stc_chance_action = i < 0 ? CPUACT_NONE : AirChanceActions[i];
+        stc_chance_wait = i == AIRCHANCE_WAIT;
+    }
+    return stc_chance_action;
+}
+
+// The chase count: from a throw's release, did you hit (or grab) the CPU
+// again before it could act? A hit is its percent going up (the Lab's hit
+// number goes back to 0 when the CPU lands, so it can't say). A pass is a hit
+// or a grab while it is still out of action, or within LAB_CHASE_GRACE frames
+// of its first free one; a miss is LAB_CHASE_GRACE free frames with no hit.
+// A regrab and throw before it resolves is a pass; a restore or a death
+// closes it uncounted. Each is an attempt on the row "Training Lab: Chase"
+// (practice.c, Practice_Count), its run record v0 = frames from the release,
+// v1 = the throw (its state), v2 = the CPU's state when it resolved.
+#define LAB_CHASE_ROW "Training Lab: Chase"
+#define LAB_REC_CHASE 16             // PRACTICE_REC_CHASE (practice.h)
+#define LAB_CHASE_GRACE 3
+static int stc_chase_open = false;
+static int stc_chase_frames = 0;
+static int stc_chase_free = 0;
+static float stc_chase_percent = 0;   // the CPU's percent the follow-up has to raise
+static int stc_chase_throw = 0;
+
+static void Lab_ChaseClose(int counted, int caught, int cpu_state)
+{
+    if (!stc_chase_open)
+        return;
+    stc_chase_open = false;
+    // (not in a Trial's Practice, nor in its play after a result: Trials_CountsChases)
+    if (!counted || event_vars->Practice_Count == NULL || !Trials_CountsChases())
+        return;
+    event_vars->Practice_Detail(stc_chase_frames, stc_chase_throw, cpu_state);
+    event_vars->Practice_Count(LAB_CHASE_ROW, LAB_REC_CHASE, caught);
+}
+
+static int Lab_HmnThrowing(FighterData *hmn_data)
+{
+    return ASID_THROWF <= hmn_data->state_id && hmn_data->state_id <= ASID_THROWLW;
+}
+
 void CPUOnHit(void) {
     LabData *eventData = event_vars->event_gobj->userdata;
     GOBJ *hmn = Fighter_GetGObj(0);
@@ -2604,6 +2686,10 @@ void CPUOnHit(void) {
     FighterData *cpu_data = cpu->userdata;
 
     DIDraw_Reset(cpu_data->ply);
+
+    // a new hit: the Air Chances pick again
+    stc_chance_picked = false;
+    stc_chance_wait = false;
 
     eventData->cpu_isactionable = 0;
     eventData->cpu_countertimer = 0;
@@ -2847,6 +2933,33 @@ void CPUOnHit(void) {
             break;
         }
 
+        case (CPUTDI_CHANCES):
+        {
+            // the stick toward or away from the opponent (dir is the way
+            // to them), up, down or none: as zekku reads a player's DI
+            switch (Lab_PickWeighted(LabOptions_DIChances, DICHANCE_COUNT)) {
+                case DICHANCE_TOWARD:
+                    eventData->cpu_tdi_lstick_x = 127 * (dir < 0 ? -1 : 1);
+                    eventData->cpu_tdi_lstick_y = 0;
+                    break;
+                case DICHANCE_AWAY:
+                    eventData->cpu_tdi_lstick_x = 127 * (dir < 0 ? 1 : -1);
+                    eventData->cpu_tdi_lstick_y = 0;
+                    break;
+                case DICHANCE_UP:
+                    eventData->cpu_tdi_lstick_x = 0;
+                    eventData->cpu_tdi_lstick_y = 127;
+                    break;
+                case DICHANCE_DOWN:
+                    eventData->cpu_tdi_lstick_x = 0;
+                    eventData->cpu_tdi_lstick_y = -127;
+                    break;
+                default:
+                    goto TDI_NONE;
+            }
+            break;
+        }
+
         case (CPUTDI_NONE):
         TDI_NONE:
         {
@@ -3028,9 +3141,33 @@ void CPUThink(GOBJ *event, GOBJ *hmn, GOBJ *cpu)
 
     // if first throw frame, run hit logic
     int is_thrown = IsThrown(cpu);
-    if (is_thrown && !eventData->cpu_isthrown)
+    if (is_thrown && !eventData->cpu_isthrown) {
+        // a regrab and throw before the last one resolved: caught
+        Lab_ChaseClose(true, true, cpu_state);
         CPUOnHit();
+        stc_chase_open = true;
+        stc_chase_frames = 0;
+        stc_chase_free = 0;
+        stc_chase_percent = cpu_data->dmg.percent;
+        stc_chase_throw = hmn_data->state_id;
+    }
     eventData->cpu_isthrown = is_thrown;
+    if (stc_chase_open && !is_thrown) {
+        stc_chase_frames++;
+        if (cpu_data->flags.dead) {
+            Lab_ChaseClose(false, false, cpu_state);
+        } else if (cpu_data->dmg.percent > stc_chase_percent || CPU_IsGrabbed(cpu, hmn)) {
+            // the throw's own damage, and its hits (Fox's and Falco's
+            // lasers), land while you are still throwing: not a follow-up
+            if (Lab_HmnThrowing(hmn_data) && !CPU_IsGrabbed(cpu, hmn))
+                stc_chase_percent = cpu_data->dmg.percent;
+            else
+                Lab_ChaseClose(true, true, cpu_state);
+        } else if (CPUAction_CheckASID(cpu, ASID_ACTIONABLE)) {
+            if (++stc_chase_free >= LAB_CHASE_GRACE)
+                Lab_ChaseClose(true, false, cpu_state);
+        }
+    }
 
     // ALWAYS CHECK FOR X AND OVERRIDE STATE
 
@@ -3107,6 +3244,21 @@ void CPUThink(GOBJ *event, GOBJ *hmn, GOBJ *cpu)
     case (CPUSTATE_START):
     CPULOGIC_START:
     {
+        // the Air Chances' Wait: hold still until landing, over the stage
+        if (stc_chance_wait && cpu_data->phys.air_state == 1)
+        {
+            if (ledge_positions[0].X == 0.0f)
+                GetLedgePositions(ledge_positions);
+            float x = cpu_data->phys.pos.X;
+            if (ledge_positions[0].X <= x && x <= ledge_positions[1].X)
+            {
+                Fighter_ZeroCPUInputs(cpu_data);
+                break;
+            }
+        }
+        if (cpu_data->phys.air_state == 0)
+            stc_chance_wait = false;
+
         // if in the air somehow, enter recovery
         if (cpu_data->phys.air_state == 1)
         {
@@ -3609,9 +3761,14 @@ int Update_CheckPause()
     HSD_Update *update = stc_hsd_update;
     int isChange = 0;
 
-    // get their pad
-    int controller = Fighter_GetControllerPort(stc_hmn_controller);
+    // get their pad (stc_hmn_controller is the human's controller port
+    // already: Fighter_GetControllerPort takes a player slot)
+    int controller = stc_hmn_controller;
     HSD_Pad *pad = PadGetMaster(controller);
+
+    // (every frame, paused or not: before this frame is drawn)
+    Trials_SideArrows();
+    Trials_WatchMenu();
 
     // if event menu not showing, develop mode + pause input, toggle frame advance
     if ((Pause_CheckStatus(1) != 2) && (*stc_dblevel >= 3) && (pad->down & HSD_BUTTON_START))
@@ -3634,7 +3791,10 @@ int Update_CheckPause()
     // menu unpaused
     else
     {
-        if (LabOptions_Record[OPTREC_STARTPAUSED].val && Record_GetCurrFrame() == 0)
+        int trials = Trials_PauseCheck(update->pause_kind == PAUSEKIND_SYS, pad);
+        if (trials >= 0)
+            isChange = trials;
+        else if (LabOptions_Record[OPTREC_STARTPAUSED].val && Record_GetCurrFrame() == 0)
         {
             HSD_Pad *pad = PadGetMaster(stc_hmn_controller);
             
@@ -4528,7 +4688,7 @@ void Inputs_Think(GOBJ *gobj)
     Controller *controllers = gobj->userdata;
     bool show[4] = {false};
 
-    if (Pause_CheckStatus(1) != 2) {
+    if (Pause_CheckStatus(1) != 2 && !Trials_CardUp()) {
         switch (LabOptions_General[OPTGEN_INPUT].val) {
         case INPUTDISPLAY_OFF:
             break;
@@ -4644,6 +4804,16 @@ void Inputs_Think(GOBJ *gobj)
     }
 }
 
+// the input display's draw: nothing while the Ready card is up. Inputs_Think
+// moves a hidden controller far back on Z, which a paused frame still drew in
+// front of the card (the Ready screen is the Lab's pause)
+static void Inputs_GX(GOBJ *gobj, int pass)
+{
+    if (Trials_CardUp())
+        return;
+    GXLink_Common(gobj, pass);
+}
+
 void Inputs_Init()
 {
     // Create Input Display GOBJ
@@ -4696,7 +4866,7 @@ void Inputs_Init()
     }
 
     GObj_AddObject(input_gobj, 3, root);                              // add to gobj
-    GObj_AddGXLink(input_gobj, GXLink_Common, INPUT_GXLINK, INPUT_GXPRI); // add gx link
+    GObj_AddGXLink(input_gobj, Inputs_GX, INPUT_GXLINK, INPUT_GXPRI); // add gx link
 }
 
 void Record_CopySlot(GOBJ *menu_gobj) {
@@ -4756,6 +4926,8 @@ GOBJ *Record_Init()
     GOBJ *rec_gobj = GObj_Create(0, 7, 0);
     // Add per frame process
     GObj_AddProc(rec_gobj, Record_Think, 3);
+    // the recorded seed at the frame's start (Record_Seed)
+    GObj_AddProc(rec_gobj, Record_Seed, 0);
 
     evMenu *menuAssets = event_vars->menu_assets;
     JOBJ *playback = JOBJ_LoadJoint(menuAssets->playback);
@@ -4853,6 +5025,7 @@ void Record_GX(GOBJ *gobj, int pass)
 {
     bool hidden = *(u8*)(R13 + -0x4948);
     hidden |= LabOptions_Record[OPTREC_CPUMODE].val == 0 && LabOptions_Record[OPTREC_HMNMODE].val == 0;
+    hidden |= Trials_CardUp();
     rec_data.text->hidden = hidden;
     if (hidden)
         return;
@@ -4950,9 +5123,188 @@ void Record_GX(GOBJ *gobj, int pass)
     GXLink_Common(gobj, pass);
 }
 
+// The game's random seed as the recording's game had it at each frame
+// (MLSEEDS on the card), put back twice a played-back frame:
+// - at its start, where Slippi records it (a proc at priority 0 of a p_link 7
+//   object, as its SendFrameStart; this one runs after Event_IncTimer, so it
+//   sees the frame Record_Think will), and where Slippi Online sets it in the
+//   original game: the stage's, items' and effects' draws before the fighters
+//   come out as recorded;
+// - at the first fighter's input point (ASM Recorded Seed.asm at
+//   Fighter_Spaghetti_8006AD10), as the game had it there: the frame-start
+//   seed moved on by the draws the game made before it (the file's draw count
+//   of the frame), so draws the Lab makes of its own before the fighters (a
+//   restart's slot and mirror rolls, a part of the stage it removed) never
+//   reach the fighters' rolls.
+// Every random roll of the frame then comes out as it did whenever the frame
+// draws the same before it - on playback always, after a takeover whenever
+// the same draws come first in its frame. Past the recording the game's own
+// stream goes on.
+static const u32 *stc_seed_rows = NULL;
+static const u8 *stc_seed_draws = NULL;
+static int stc_seed_n = 0;          // recording frames with a seed, from 1
+static u32 stc_seed_step = 0;       // not 0: frame k's seed is rows[0] + (k - 1) * step
+static int stc_seed_shift = 0;      // frames the recording's state was re-saved on by (Record_RemakeState)
+static int stc_seed_frame = 0;      // the frame the fighters' input point puts back (Record_Think)
+static int stc_seed_due = false;    // ...not put back yet this frame
+
+// the recording frame now, from 1 (0 or less, or past the seeds: none)
+static int Lab_SeedFrame(void)
+{
+    // (the CPU's recording re-timed to your hits plays its frames later or
+    // earlier: the seed is the one of the frame it plays, as its rolls are
+    // the ones still the recording's)
+    int f = event_vars->game_timer - rec_state->frame + stc_seed_shift - Trials_CPUShift();
+    return f >= 1 && f <= stc_seed_n ? f : 0;
+}
+
+static u32 Lab_SeedOf(int f)
+{
+    return stc_seed_step ? stc_seed_rows[0] + (u32)(f - 1) * stc_seed_step
+                         : stc_seed_rows[f - 1];
+}
+
+void Record_Seed(GOBJ *rec_gobj)
+{
+    if (rec_state->is_exist != 1 || stc_seed_n <= 0)
+        return;
+    int f = Lab_SeedFrame();
+    if (f)
+        **stc_rng_seed = Lab_SeedOf(f);
+}
+
+static void Lab_SeedHook(GOBJ *fighter)
+{
+    if (!stc_seed_due)
+        return;
+    stc_seed_due = false;
+    int f = stc_seed_frame;
+    if (f < 1 || f > stc_seed_n || stc_seed_draws == NULL || stc_seed_draws[f - 1] == 255)
+        return;
+    u32 s = Lab_SeedOf(f);
+    for (int k = stc_seed_draws[f - 1]; k > 0; k--)
+        s = s * 214013 + 2531011;
+    **stc_rng_seed = s;
+}
+
+// the seeds the card has for a Trial, or none
+static void Lab_SeedsFor(const char *trial)
+{
+    stc_seed_rows = NULL;
+    stc_seed_draws = NULL;
+    stc_seed_step = 0;
+    stc_seed_shift = 0;
+    stc_seed_due = false;
+    stc_seed_n = event_vars->Practice_Seeds == NULL || trial == NULL
+        ? 0 : event_vars->Practice_Seeds(trial, &stc_seed_rows, &stc_seed_step, &stc_seed_draws);
+    event_vars->rng->seed_hook = stc_seed_n > 0 && stc_seed_draws != NULL ? Lab_SeedHook : NULL;
+}
+
+// The items the fighters hold on a Trial's first frame (MLHELD on the card):
+// the save state has no items, so each load of the recording's state makes
+// them again and puts them in the same hands, the way the move that made them
+// does (Peach's pull, Link's and Young Link's down-B: the item is made, held
+// on the fighter's item part and handed over with the fighter's own pickup
+// call). Neither touches the fighter's action state or its frame. Then the
+// item gets the replay's values: its life timer and a turnip's face (with the
+// face's damage and model). The load removed the fighter's items before.
+// Making a turnip draws its face from the random stream: the seed is put
+// back as it was, so a load with items leaves the stream as one without.
+static const PracticeHeldItem *stc_held_items = NULL;
+static int stc_held_n = 0;
+
+#define HELD_BOBOMB 6
+#define HELD_SATURN 7
+#define HELD_SWORD 12
+#define HELD_LINK_BOMB 58
+#define HELD_YLINK_BOMB 59
+#define HELD_TURNIP 99
+#define HELD_PULL 352               // Peach's down-B, ground and air (352, 353)
+
+typedef GOBJ *(*HeldMaker)(GOBJ *fighter, Vec3 *pos, int part, int kind, float facing);
+#define HELD_PEACH_MAKE ((HeldMaker)0x802BD4AC)   // Peach's pull: makes her item and holds it
+#define HELD_BOMB_MAKE ((HeldMaker)0x8029DD58)    // Link's down-B: makes his bomb and holds it
+#define HELD_PEACH_ON_HIT 0x8011B704              // Peach's callback while her pull's item is out
+#define HELD_ITEM_MODEL ((void (*)(GOBJ *, int, float))0x80273670)
+
+static void Lab_HeldFor(const char *trial)
+{
+    stc_held_items = NULL;
+    stc_held_n = event_vars->Practice_Held == NULL || trial == NULL
+        ? 0 : event_vars->Practice_Held(trial, &stc_held_items);
+}
+
+static void Lab_HeldGive(void)
+{
+    // (making them never moves the game's random stream: a turnip draws its
+    // face, put back below; every load leaves the stream as it was)
+    u32 seed = **stc_rng_seed;
+    for (int i = 0; i < stc_held_n; i++) {
+        const PracticeHeldItem *h = &stc_held_items[i];
+        GOBJ *ft = h->sub == 0 ? Fighter_GetGObj(h->ply) : NULL;
+        if (ft == NULL)
+            continue;
+        FighterData *fd = ft->userdata;
+        if (fd->item_held != NULL || fd->x1978 != NULL)
+            continue;
+        // the fighter's item part (ftData's +8 table, +0x10), where the moves hold theirs
+        u8 part = *((u8 *)*(void **)((u8 *)fd->ftData + 8) + 0x10);
+        Vec3 pos = { event_vars->loaded_mirrored ? -h->x : h->x, h->y, 0 };
+        GOBJ *item = NULL;
+        switch (h->kind) {
+        case HELD_TURNIP:
+        case HELD_BOBOMB:
+        case HELD_SATURN:
+        case HELD_SWORD: {
+            item = HELD_PEACH_MAKE(ft, &pos, part, h->kind, fd->facing_direction);
+            if (item == NULL)
+                break;
+            fd->item_held = item;
+            int pulling = fd->kind == FTKIND_PEACH
+                && (fd->state_id == HELD_PULL || fd->state_id == HELD_PULL + 1);
+            if (pulling) {
+                // still in the pull that made it: as the pull leaves it
+                fd->fighter_var.ft_var8 = (int)item;              // veg_gobj
+                *(u32 *)((u8 *)fd + 0x21DC) = HELD_PEACH_ON_HIT;  // take damage
+                *(u32 *)((u8 *)fd + 0x21E4) = HELD_PEACH_ON_HIT;  // death 2
+            }
+            Item_Catch(ft, !pulling);
+            break;
+        }
+        case HELD_LINK_BOMB:
+        case HELD_YLINK_BOMB:
+            item = HELD_BOMB_MAKE(ft, &pos, part, h->kind, fd->facing_direction);
+            if (item == NULL)
+                break;
+            fd->item_held = item;
+            Item_Catch(ft, 1);
+            break;
+        }
+        if (item == NULL)
+            continue;
+        ItemData *id = item->userdata;
+        if (h->timer > 0)
+            id->lifetime = h->timer;
+        if (h->kind == HELD_TURNIP && h->face < 8) {
+            // the face, its damage (the turnip's table: +8, 8 bytes a face,
+            // damage at +4) and its model
+            u8 *attr = *(u8 **)((u8 *)id->itData + 4);
+            *(s32 *)((u8 *)id + 0xDD8) = h->face;
+            *(s32 *)((u8 *)id + 0xDDC) = *(s32 *)(attr + 8 + 8 * h->face + 4);
+            HELD_ITEM_MODEL(item, 0, (float)h->face);
+        }
+    }
+    **stc_rng_seed = seed;
+}
+
 void Record_Think(GOBJ *rec_gobj)
 {
     if (rec_state->is_exist != 1) return;
+
+    // (before the fighters read this frame's input: Record_Think's proc runs
+    // ahead of theirs)
+    stc_seed_frame = stc_seed_n > 0 ? Lab_SeedFrame() : 0;
+    stc_seed_due = stc_seed_frame > 0;
 
     GOBJ *cpu = Fighter_GetGObj(1);
     FighterData *cpu_data = cpu->userdata;
@@ -5121,6 +5473,8 @@ static void Record_ClampPad(s8 *store_x, s8 *store_y, s8 prev_raw_x, s8 prev_raw
 }
 
 // assumes rec_mode_cpu
+static int Trials_LeadHolds(void);
+
 void Record_Update(int ply, RecInputData *input_data, RecInputData *rerecord_input_data, int rec_mode)
 {
     GOBJ *fighter = Fighter_GetGObj(ply);
@@ -5218,11 +5572,20 @@ void Record_Update(int ply, RecInputData *input_data, RecInputData *rerecord_inp
         {
             if (cancelled)
                 return;
+            // the CPU's recording re-timed to your hits in a Trial (Trials_CPUShift)
+            int play_frame = curr_frame - (ply == 1 ? Trials_CPUShift() : 0);
+            // I: the frame a load runs before Ready holds the game has no
+            // input of its own (play_frame 0): the controller at rest there
+            // was a fresh press on the next frame (a shield held with the
+            // stick down became a spot dodge) and a lead-in that went another
+            // way. A Trial's lead-in holds the recording's first input there.
+            if (play_frame == 0 && rec_start <= 0 && input_data->num > 0 && Trials_LeadHolds())
+                play_frame = 1;
             // ensure we have an input for this frame
-            if (curr_frame < rec_start || (curr_frame - rec_start) > (input_data->num))
+            if (play_frame < 1 || play_frame < rec_start || (play_frame - rec_start) > (input_data->num))
                 return;
 
-            RecInputs *inputs = &input_data->inputs[curr_frame - 1];
+            RecInputs *inputs = &input_data->inputs[play_frame - 1];
             Record_SetInputs(fighter, inputs, event_vars->loaded_mirrored);
             break;
         }
@@ -5284,6 +5647,10 @@ int Record_RemakeState(void)
         Record_OnSuccessfulSave(0);
     int new_frame = rec_state->frame;
     int time_diff = new_frame - prev_frame;
+    // (the recorded seeds stay on the recording's frames, as its inputs do)
+    stc_seed_shift += time_diff;
+    // (the items held on the first frame are not this state's)
+    stc_held_n = 0;
     
     // If we re-save during mirroring, then we NEED to show the new savestate as unmirrored.
     // That's just how savestates work. So to use old, unmirrored inputs, we need to reverse them in place.
@@ -5784,6 +6151,8 @@ void Record_MemcardLoad(int slot, int file_no)
             // save to personal savestate
             event_vars->Savestate_Save_v1(event_vars->savestate, 0);
             event_vars->savestate_saved_while_mirrored = event_vars->loaded_mirrored;
+
+            Trials_OnMemcardLoad(slot, file_no);
         }
 
         HSD_Free(memcard_save.data);
@@ -5821,6 +6190,24 @@ void Record_RerollSlotRNG(void) {
     }
 }
 
+// A load from Record_Think (the playback's end, an auto restore) is ahead of
+// the fighters' procs: they then play one frame from the state - the
+// recording past its end, so no inputs, and the recording's count one on -
+// before Ready holds the game, and a watch or attempt from there started a
+// frame on from the state with every button let go (Peach's float ended).
+// A first load, the card's, is made with the game held and plays none. So
+// Ready's first held frame puts the state back as it was loaded, before any
+// proc runs (Record_ReloadHeld, from Trials_PauseCheck).
+static Savestate_v1 *stc_loaded_state = NULL;  // what Record_Restart last loaded, and how
+static int stc_loaded_flags = 0;
+static int stc_reload_due = false;
+static float stc_loaded_pct[2];                // the fighters' percent as loaded (and rerolled)
+static void Record_LoadedPercent(void)
+{
+    for (int i = 0; i < 2; i++)
+        stc_loaded_pct[i] = ((FighterData *)Fighter_GetGObj(i)->userdata)->dmg.percent;
+}
+
 void Record_Restart(Savestate_v1 *savestate, int flags) {
     int mirror = LabOptions_Record[OPTREC_MIRRORED_PLAYBACK].val;
     if (mirror == OPTMIRROR_RANDOM)
@@ -5837,6 +6224,9 @@ void Record_Restart(Savestate_v1 *savestate, int flags) {
     action_log_cur = countof(action_log); // disable action log
 
     CPUResetVars();
+    Lab_ChaseClose(false, false, 0);
+    stc_chance_picked = false;
+    stc_chance_wait = false;
 
     hitbox_trail_i = 0;
     memset(hitbox_trails, 0, sizeof(hitbox_trails));
@@ -5846,11 +6236,2442 @@ void Record_Restart(Savestate_v1 *savestate, int flags) {
     
     if (mirror) flags |= Savestate_Mirror;
     event_vars->Savestate_Load_v1(savestate, flags);
+    // the items held on the recording's first frame (none on any other state)
+    if (savestate == rec_state)
+        Lab_HeldGive();
+    stc_loaded_state = savestate;
+    stc_loaded_flags = flags;
+    stc_reload_due = true;
+    Record_LoadedPercent();
+    Trials_OnRestore();
+}
+
+// the state Record_Restart loaded, again, as it loaded it (no frame played
+// from it: see stc_loaded_state); the slot chances' percent
+// (Record_RerollSlotRNG) stays, as it was put on top of the state - not as
+// the played frame left it (a loaded state's damage still to be added, a
+// frame's, is in the state again)
+static void Record_ReloadHeld(void)
+{
+    if (!stc_reload_due || stc_loaded_state == NULL || stc_loaded_state->is_exist != 1)
+        return;
+    stc_reload_due = false;
+    event_vars->Savestate_Load_v1(stc_loaded_state, stc_loaded_flags | Savestate_Silent);
+    if (stc_loaded_state == rec_state)
+        Lab_HeldGive();
+    for (int i = 0; i < 2; i++) {
+        FighterData *fd = Fighter_GetGObj(i)->userdata;
+        if (fd->dmg.percent != stc_loaded_pct[i]) {
+            fd->dmg.percent = stc_loaded_pct[i];
+            Fighter_SetHUDDamage(i, stc_loaded_pct[i]);
+        }
+    }
+    event_vars->game_timer = rec_state->frame;
+    rec_data.restore_timer = 0;
 }
 
 void Record_LoadSavestate(Savestate_v1 *savestate) {
     Record_Restart(savestate, 0);
     Record_RerollSlotRNG();
+    Record_LoadedPercent();
+}
+
+
+// TRIALS ---------------------------------------------------------------------
+// zekku edition (see LabMenu_Trials). The state lives here rather than in
+// LabData, whose layout is saved inside savestates.
+//
+// A trial set is every recording on the card named "ML ..." (zekku names
+// them, so it decides the order), sorted by name. Moving to a trial with the
+// same fighters and stage loads it in place; any other goes back through the
+// import screen, which imports it by itself (TRIAL_ONLOAD_* in lab_common.h).
+// Either way the card's load saves the moment's start as the Lab's own state
+// too, so D-pad Left (the player's Load State) is the moment's start until the
+// player saves another with D-pad Right. The D-pad left and right are the
+// Lab's, as the player set them in Controls: the other moments of a set are in
+// the menu (Moments > Moment, left and right).
+
+#define TRIAL_MAX 16
+#define TRIAL_SET_MAX 64
+#define TRIAL_CLEAR_WAIT 60      // frames between a clear and the repeat / next
+
+typedef struct TrialEntry
+{
+    s8 file_no;
+    u8 hmn;
+    u8 cpu;
+    u16 stage;
+    char name[32];
+} TrialEntry;
+
+static int stc_trial_mode = TRIAL_OFF;
+static u16 stc_trial_target[TRIAL_MAX]; // moves the demo landed, in order
+static int stc_trial_target_n = -1;     // -1: no full demo loop seen yet
+static u16 stc_trial_seq[TRIAL_MAX];    // moves landed since the last restore
+static int stc_trial_seq_n = 0;
+static int stc_trial_progress = 0;      // target moves landed in order so far
+static int stc_trial_cleared = false;
+static int stc_trial_clear_timer = 0;
+static int stc_trial_learning = false;  // Try It's first loop plays the demo
+static s16 stc_trial_lasthit = -1;
+static int stc_trial_grabbed = false;
+static int stc_trial_frames = 0;        // frames played since the last restore
+static int stc_trial_killed = false;    // the demo's kill: the checklist ends there
+// A demo loop cut short - Restart, a takeover of the demo's human - is not
+// the demo: its moves never become the checklist, and the demo plays again.
+static int stc_trial_cut = false;
+// The human's action as the moment starts, for as long as it lasts (-2: not
+// seen yet this loop, -1: over). A move already under way at the savestate
+// was the real game's, not yours: what it lands is neither on the checklist
+// nor ticks it, so doing nothing never clears a Trial (2026-10-20: the
+// savestate a frame before a punish's dtilt landed it, and every idle
+// attempt was a pass).
+static int stc_trial_inherit = -2;
+
+// The punish zekku says this Trial is about (its practice request, version
+// 4): a line on the panel, "WD OoS > grab", and the proving run as steps -
+// "Shield", "Wavedash OoS", "Grab" - which are then the checklist, in place of
+// the hits the demo lands: every one ticked off from the game as it's done,
+// in order, whatever else happens in between. A step the game can't tell is
+// shown "(watch the demo)" and never waited on. The step record is the
+// file's (PracticePunishStep in practice.h); these are its numbers.
+#define TRIAL_STEPS 8
+#define TRIAL_CHECK_WATCH 0      // not told from the game
+#define TRIAL_CHECK_HIT 1        // a hit or grab with the move `arg` lands
+#define TRIAL_CHECK_SHIELD 2     // in shield
+#define TRIAL_CHECK_JUMP 3       // jumpsquat starts
+#define TRIAL_CHECK_WAVEDASH 4   // jumpsquat, airdodge, landing (execution.py's wavedash)
+#define TRIAL_CHECK_WAVELAND 5   // an airdodge that lands, not a wavedash
+#define TRIAL_CHECK_DASH 6       // a dash starts
+#define TRIAL_CHECK_RUN 7        // a run starts
+#define TRIAL_CHECK_LCANCEL 8    // an aerial lands L-cancelled
+#define TRIAL_CHECK_FASTFALL 9   // a fastfall
+#define TRIAL_CHECK_SHIELDDROP 10 // through a platform out of shield
+#define TRIAL_CHECK_PLATDROP 11  // through a platform
+#define TRIAL_CHECK_DOUBLEJUMP 12 // a double jump
+#define TRIAL_CHECK_STATE 13     // the action state `arg` starts
+#define TRIAL_STEP_OOS 0x01      // out of shield
+#define TRIAL_STEP_JC 0x02       // a hit's move out of jumpsquat
+#define TRIAL_STEP_BACK 0x04     // a dash back the other way
+// zekku's stats count the same things with the same numbers, Slippi's
+// wherever Slippi has one (slippi_stats.py): a wavedash and a waveland as
+// trial_landing.inc says; a new action when the state changes or its frame
+// counter goes back down; a dash back is Slippi's dash dance, a dash, a turn
+// for one frame and a dash (until 2026-09-30 any dash the other way within
+// 30 frames); a double jump includes Kirby's and Jigglypuff's air jumps
+// (their own states); a press within 7 frames before an aerial lands, an
+// L-cancel (Slippi's flag, and lcancel.c's).
+#include "trial_landing.inc"
+#include "trial_takeover.inc"
+#define TRIAL_LCANCEL 7
+#define TRIAL_KIRBY_JUMPS_LAST 350      // JumpAerialF1 .. JumpAerialF5Met, from 341
+#define TRIAL_PUFF_JUMPS_LAST 345       // JumpAerialF1 .. JumpAerialF5, from 341
+typedef struct TrialStep
+{
+    u8 check;
+    u8 flags;
+    u16 arg;
+    char label[20];
+} TrialStep;             // PracticePunishStep, byte for byte
+static const char *stc_trial_punish = NULL;     // the line; NULL: no punish for this Trial
+static TrialStep stc_trial_steps[TRIAL_STEPS];
+static int stc_trial_steps_n = 0;       // > 0: the checklist is these steps
+static int stc_trial_step_pos = 0;      // Try It: the step to do next (its index)
+static int stc_trial_demo_pos = 0;      // the demo: the step it has got to
+static u16 stc_trial_hist[TRIAL_HIST];  // the human's last states, newest first
+static u16 stc_trial_hist_frames[TRIAL_HIST]; // frames after the first spent in each
+static float stc_trial_anim_frame = 0;  // the human's animation frame last frame
+static float stc_trial_knee_y = 0;      // the height on the last jumpsquat frame
+static int stc_trial_fastfall = false;  // fastfalling on the last frame
+
+#define TRIAL_HUD_ROWS 6         // moves shown at once (the panel's height)
+#define TRIAL_HUD_TEXT 40          // (a result as long as "MISS - took 100% (goal: under 99%)")
+static GOBJ *stc_trial_hud = NULL;
+// a row of the panel: its label (grey) over its info (black). One array of
+// them, so what the panel says can be read back out of RAM in one place (the
+// end-to-end tests do).
+typedef struct TrialPanelRow
+{
+    char label[TRIAL_HUD_TEXT];
+    char info[TRIAL_HUD_TEXT];
+} TrialPanelRow;
+static TrialPanelRow stc_trial_panel[TRIAL_HUD_ROWS + 2];
+static const char *stc_trial_hud_labelp[TRIAL_HUD_ROWS + 2];
+static const char *stc_trial_hud_infop[TRIAL_HUD_ROWS + 2];
+static int stc_trial_hud_rows = 0;
+
+static TrialEntry stc_trials[TRIAL_SET_MAX];
+static int stc_trials_n = -1;           // -1: card not read yet
+static int stc_trials_cur = -1;
+static int stc_trial_slot = 0;          // the card and file loaded now
+static int stc_trial_file = -1;
+
+// Which CPU recording slot a Trial plays (practice file version 5). Slot 1
+// is the real game, slots 2-6 Phillip's simulations of the moment. Without
+// chances from zekku a Trial plays slot 1; with them, Try It's attempts after
+// the demo play the Lab's Random CPU slot with its chances set to them, so
+// every restore picks again. The demo is always slot 1: the human's
+// recording is the real game's.
+static u8 stc_trial_chance[REC_SLOTS];  // percent for slots 1-6, from the request
+static int stc_trial_weighted = false;  // this Trial's attempts pick a slot by them
+static int stc_trial_chances_set = false; // the Lab's CPU slot chances are ours
+
+// What zekku says the Trial is (practice file version 6; PracticeTrialGoal in
+// practice.h, byte for byte): the kind of moment, the goal, Phillip's line.
+// A Trial without one is a version 5 Trial (its checklist is the demo's).
+#define TRIAL_GOAL_DEMO 0
+#define TRIAL_GOAL_FREE 1
+#define TRIAL_GOAL_STEPS 2
+#define TRIAL_GOAL_HITS 3
+#define TRIAL_GOAL_KILL 4
+#define TRIAL_GOAL_DI 5
+#define TRIAL_GOAL_ESCAPE 6
+#define TRIAL_GOAL_TIERED 0x01
+#define TRIAL_GOAL_PUNISH 0x02
+#define TRIAL_GOAL_LOST 0x08
+#define TRIAL_VOID_TEXT "No result - the hit missed"
+#define TRIAL_VOID_EXTRA "No result - extra hit"
+typedef struct TrialGoal
+{
+    char trial[32];
+    char kind[20];
+    u8 goal;
+    u8 n;
+    u8 clears;
+    u8 line_slot;
+    s16 di;
+    u8 di_tol;
+    u8 flags;
+    u16 cpu_hits[8];
+    u16 hmn_hits[8];
+    u16 end;
+    u16 lead;           // frames of your own real game before you take over (0: none)
+} TrialGoal;            // PracticeTrialGoal, 0x60
+static TrialGoal stc_trial_goal;
+static int stc_trial_has_goal = false;
+static int stc_trial_goal_row = 0;      // its row in the request's table, from 1 (0: none)
+
+// Try It, trials v2 (2026-10-20): the Trial opens frozen on
+// the moment's first frame - Ready - and nothing moves until you do. Any stick
+// or button starts the attempt; D-Down plays your real game once, D-Up
+// Phillip's line once, then Ready again; D-Left/Right the other Trials. After
+// every attempt (a clear, or the recording running out) it is Ready again.
+// A version 5 Trial whose checklist is the demo's plays the demo once first,
+// as Try It always did, then holds at Ready.
+#define TRIAL_WATCH_NONE 0
+#define TRIAL_WATCH_REAL 1
+#define TRIAL_WATCH_PHILLIP 2
+static int stc_trial_ready = false;     // frozen at the start, waiting for a move
+static int stc_trial_watching = TRIAL_WATCH_NONE;
+static int stc_trial_attempting = false; // this loop is an attempt of yours
+static int stc_trial_cpu_slot_val = 1;  // CPU Record Slot during attempts (0: Random, by the chances)
+static int stc_trial_takeover = -1;     // Playback Takeover as it was before a watch; -1 none kept
+// L. Take over your game (a player's ask: UnclePunch's savestates let you
+// take over a replay). While D-Down plays your real game, let go of the
+// controller, then move: from that frame your side is yours, and the CPU
+// plays on with the opponent's real inputs - a throw the replay already did
+// meets their real DI. The D-Down press itself, or a stick or button held
+// from the watch's first frame, takes nothing over: the controller has to be
+// at rest first. From the takeover it is free play - nothing judged, said or
+// counted - with D and H as in an attempt (the real game's hits the watch
+// had count as had), and it ends as an attempt with nothing to judge does:
+// Ready at its end frame, or Keep Going plays on.
+static int stc_trial_taken = false;      // this loop is a watch of your game you took over
+static int stc_trial_watch_rest = false; // the controller has been at rest since the watch began
+
+// C. A result you can read: "GREAT! Stock taken" / "MISS - they got back", big
+// in the middle for half a second with a sound, then Ready. Five Greats (or
+// the clears zekku asks) clear a Trial: "Great 2 / 5" on the Ready card.
+#define TRIAL_RESULT_NONE 0
+#define TRIAL_RESULT_GREAT 1
+#define TRIAL_RESULT_MISS 2
+#define TRIAL_RESULT_WAIT 30            // frames the result stays up
+#define TRIAL_CLEARS 5
+static int stc_trial_result = TRIAL_RESULT_NONE;
+static char stc_trial_result_text[TRIAL_HUD_TEXT];
+static int stc_trial_result_timer = 0;
+static u8 stc_trial_greats[TRIAL_SET_MAX]; // this sitting's Greats, a Trial
+
+// B. One goal per kind of moment, judged on what happened (zekku's
+// PracticeTrialGoal.goal): hits in one punish by Slippi's rule, the stock
+// before they stand on the stage again, the DI on the first hit you take.
+// Each is something doing nothing can't reach.
+#define TRIAL_PUNISH_RESET 45           // Slippi's PUNISH_RESET_FRAMES: over at 46
+static int stc_trial_hits = 0;          // hits landed this attempt, the move it starts in too
+static int stc_trial_reset = 0;         // the punish's reset counter, as slippi-js's
+static int stc_trial_own = false;       // a move of yours touched them (or you took the ledge)
+static int stc_trial_di = 0;            // 0 no hit taken yet, 1 in its hitlag, 2 judged
+static float stc_trial_di_x = 0, stc_trial_di_y = 0; // the stick on its last hitlag frame
+static s16 stc_trial_hmn_lasthit = -1;
+
+// G. A punish on you, judged on how it went for you (zekku's goal ESCAPE,
+// the rule of 2026-11-17: a Trial passes on what happened to you,
+// never on one prescribed input). It starts `lead` frames before the
+// opening hit with your own real game playing - you see it coming - and
+// you take over on the hit's first hitlag frame, where DI, SDI and ASDI
+// are all still yours. GREAT: a hit of yours lands; or the punish on you is
+// over (you in control 46 frames, Slippi's rule) or its time is up with you
+// alive and under `n` percent taken (zekku sends the real game's damage
+// less a clear margin), or alive at all where the real game lost the stock
+// (the LOST flag). MISS: the stock lost, or as much damage as the real game.
+static float stc_trial_p0 = -1;         // your percent when you took over
+static int stc_trial_hreset = 0;        // the punish on you's reset counter, as slippi-js's
+static int stc_trial_hit_taken = false; // a hit has landed on you since you took over
+static int stc_trial_handed = false;    // the lead-in is over: the controller is yours
+static int stc_trial_lead_takeover = -1; // Playback Takeover as it was before a lead-in; -1 none kept
+// I. A lead-in on every judged goal (zekku sends one for a punish of yours
+// too): half a second of your real game before the moment, the controller
+// yours on the moment's frame. What the lead-in plays is checked against the
+// real game's hits, whatever CPU slot is playing (Phillip's runs are the
+// real game up to the moment): a hit the real game did not have before the
+// handover, or one of its hits up to the handover that did not come (3
+// frames either side), and the attempt is not judged - a hands-off attempt
+// whose setup went another way is never a pass.
+static u8 stc_trial_lead_cpu_met = 0;   // the real game's hits up to the handover seen, a bit each
+static u8 stc_trial_lead_hmn_met = 0;
+static int stc_trial_lead_hit_t = -1;   // the lead-in's last hit on the CPU, its frame (-1 none)
+static int stc_trial_judging = false;   // a judged goal has had its first frame after the handover
+
+// D. A CPU that stops pretending: the CPU plays the opponent's real inputs
+// until the attempt goes another way than the real game - a hit on either of
+// them the real game didn't have (3 frames either side), or one it had that
+// didn't come - and from then on it is the Lab's CPU (its counter actions
+// after hitstun, Recording's CPU Counter path), not the real game's buttons
+// pressed at nothing. zekku sends the real game's hit frames from the
+// savestate (PracticeTrialGoal.cpu_hits/hmn_hits, the timeline flag).
+#define TRIAL_GOAL_TIMELINE 0x04
+#define TRIAL_HIT_SLACK 3
+static int stc_trial_departed = false;
+static u8 stc_trial_cpu_met = 0;        // the real game's hits on the CPU seen so far, a bit each
+static u8 stc_trial_hmn_met = 0;        // ...and on the human
+// A hit, for this, is what zekku's list of the real game's hits is: a rise
+// in that player's percent (more than half a percent) from one frame to the
+// next - here while being hit (in hitlag, a damage state, held or thrown),
+// so the percents a savestate's load puts in are never one. A pummel or a
+// throw puts no hitlag on the one held (IsHitlagVictim never saw it), so a
+// grab's real hits never came and the CPU left the recording at its first
+// pummel: let go, then nothing - doing nothing got out of a grab the real
+// game was thrown out of.
+static float stc_trial_hmn_pct = -1;    // the human's percent on the frame before; -1 none yet
+static float stc_trial_cpu_pct = -1;    // ...and the CPU's
+static int stc_trial_pct_t = -1;        // the recording's frame they are from
+// H. The CPU's recording re-timed to your hits (an idea from Petey's -
+// 0xburn's - Combo Coach for TM-CE: an opponent timing buffer). A hit of
+// yours up to TRIAL_RETIME frames before or after one the real game had on
+// them is that hit: from then on the CPU plays its recording that much
+// earlier or later, so its DI, SDI, tech and everything after come on your
+// hit, not on the real game's frame - a retried punish meets their real
+// reactions to it. Further off than that, the attempt has gone its own way
+// (D). The hits on you are compared on the CPU's shifted frame too.
+#define TRIAL_RETIME 8
+static int stc_trial_cpu_shift = 0;     // frames the CPU's recording plays late (+) or early (-)
+#define TRIAL_HIT_RISE 0.5f
+// J. After the Result (Trials > After the Result, or zekku's request: the
+// onload bit TRIAL_ONLOAD_KEEPGOING). Reset starts the moment over half a
+// second after a result, as it always did. Keep Going plays on from where
+// it is: the result is judged, said and counted the same, and from the
+// frame it is decided the CPU is the Lab's (D's path: its CPU Options, as
+// installed random DI, random tech and getting back to the stage) and the
+// controller yours if a lead-in still had it. Nothing more is judged until
+// the moment starts over: D-Down, a death of either fighter (half a second
+// after it, as after a result), the other Trials, Restart.
+static int stc_trial_keep = false;      // playing on after this attempt's result
+static int stc_trial_keep_dead = 0;     // frames since a fighter died while playing on (0: none)
+// K. Attempts (Trials > Attempts, or zekku's request: TRIAL_ONLOAD_PRACTICE).
+// Scored counts every attempt, as it always did. Practice judges and says
+// each attempt the same and counts none of them - no attempt, Great, clear
+// or run record; zekku is told only how many there were (Practice_Unscored).
+// An attempt counts as the option was when it started: a change counts from
+// the next one. The panel always says which it is.
+static int stc_trial_scored = true;     // the attempt under way counts
+static void Trials_HUDBuild(void);
+static void Trials_Copy(char *dst, const char *src, int size);
+static int Trials_Tier2(void);
+static void Trials_Again(void);
+
+int Trials_On(void) { return stc_trial_mode != TRIAL_OFF; }
+// the Ready card is up: the Lab's HUD that would draw over it (Recording's
+// playback bar and its arrow, the input display's controllers) stays hidden
+int Trials_CardUp(void) { return stc_trial_mode == TRIAL_TRY && stc_trial_ready; }
+// J: playing on after a result (D-Down is Reset, not the Lab's)
+int Trials_Kept(void) { return stc_trial_mode == TRIAL_TRY && stc_trial_keep; }
+static int stc_trial_ddown_taken = false;   // D-Down was Reset this frame (Trials_KeptThink)
+// D-Down is Trials' on this frame: Event_Update leaves frame advance alone
+// whether it runs before or after Trials_Think
+// (the Ready card's D-Down is Watch your game: Trials_PauseCheck sets the flag
+// when it starts the watch, and the card being up covers a frame on which this
+// is asked before that check)
+int Trials_TakesDDown(void)
+{
+    int taken = Trials_Kept() || stc_trial_ddown_taken || Trials_CardUp();
+    stc_trial_ddown_taken = false;
+    return taken;
+}
+static int Trials_KeepOn(void)
+{
+    return LabOptions_Trials[OPTTRIAL_AFTER].val == TRIAL_AFTER_KEEP;
+}
+// K: the next attempt counts
+static int Trials_ScoredOn(void)
+{
+    return LabOptions_Trials[OPTTRIAL_ATTEMPTS].val == TRIAL_ATTEMPTS_SCORED;
+}
+// K: the Lab's chase count (a throw and what came after it, its own row)
+// stays out of a Trial in Practice, and out of play after a result
+int Trials_CountsChases(void)
+{
+    return stc_trial_mode != TRIAL_TRY || (Trials_ScoredOn() && !stc_trial_keep);
+}
+// K: an attempt in Practice, played: how many there were, nothing counted
+static void Trials_Unscored(void)
+{
+    if (event_vars->Practice_Unscored != NULL)
+        event_vars->Practice_Unscored();
+}
+
+// J: Keep Going from this frame on - the CPU the Lab's (as D's departure
+// makes it), your side yours; the attempt's result stays as it was decided
+static void Trials_KeepStart(void)
+{
+    if (stc_trial_keep || !Trials_KeepOn() || stc_trial_mode != TRIAL_TRY || !stc_trial_attempting)
+        return;
+    stc_trial_keep = true;
+    stc_trial_keep_dead = 0;
+    stc_trial_departed = true;
+    stc_playback_cancelled_cpu = true;
+    if (!stc_trial_handed) {
+        // (a result in the lead-in, "No result - extra hit": the controller now)
+        stc_trial_handed = true;
+        stc_playback_cancelled_hmn = true;
+    }
+}
+
+// The game's offscreen side arrows (if_2FD9.c: four HUD models from IfAll's
+// Stc_rarwmdls, one per port, that point at a fighter past the screen's left
+// or right edge). Their proc, HUD_OffscreenThink (0x802FDA78), is what puts
+// an unused one away (Z 10000) each frame; until it has run once they sit at
+// their model's origin, the middle of the HUD. Ready holds the game paused
+// from the match's first frame, so it never has: all four were drawn as one
+// white arrow in the middle of the card. The game's own pause hides them by
+// the flag their draw (0x802FDA4C) checks (ifAll_802F3394 -> 0x802FD910);
+// the Ready card does the same while it is up, every frame, since a new
+// match's HUD clears the flag.
+static int *stc_side_arrows_hidden = (int *)0x804D6D90;
+void Trials_SideArrows(void)
+{
+    static int hid = false;
+    if (Trials_CardUp()) {
+        *stc_side_arrows_hidden = 1;
+        hid = true;
+    } else if (hid) {
+        *stc_side_arrows_hidden = 0;
+        hid = false;
+    }
+}
+
+// Phillip's line: the human's recording slot 2 (his run of the moment) with
+// the CPU slot zekku names for it
+static int Trials_HasLine(void)
+{
+    int s = stc_trial_has_goal ? stc_trial_goal.line_slot : 0;
+    return s >= 2 && s <= REC_SLOTS && rec_data.hmn_inputs[1]->num != 0
+        && rec_data.cpu_inputs[s - 1]->num != 0;
+}
+
+// a watch of your game or Phillip's line: both recordings play, your
+// controller takes nothing over, and then it's Ready again
+static void Trials_WatchStart(int which)
+{
+    stc_trial_watching = which;
+    stc_trial_ready = false;
+    stc_trial_attempting = false;
+    stc_trial_taken = false;
+    stc_trial_watch_rest = false;       // L: (the press that started it is no takeover)
+    stc_trial_lead_cpu_met = stc_trial_lead_hmn_met = 0;
+    if (stc_trial_takeover < 0)
+        stc_trial_takeover = LabOptions_Record[OPTREC_TAKEOVER].val;
+    LabOptions_Record[OPTREC_TAKEOVER].val = TAKEOVER_NONE;
+    LabOptions_Record[OPTREC_HMNMODE].val = RECMODE_HMN_PLAYBACK;
+    LabOptions_Record[OPTREC_HMNSLOT].val = which == TRIAL_WATCH_PHILLIP ? 2 : 1;
+    LabOptions_Record[OPTREC_CPUSLOT].val = which == TRIAL_WATCH_PHILLIP ? stc_trial_goal.line_slot : 1;
+    Record_ChangeMode_Common();
+}
+
+// the watch over (or none): the attempts' recordings back
+static void Trials_WatchEnd(void)
+{
+    if (stc_trial_takeover >= 0) {
+        LabOptions_Record[OPTREC_TAKEOVER].val = stc_trial_takeover;
+        stc_trial_takeover = -1;
+    }
+    // (L: a watch taken over still has its recordings to put back)
+    if (stc_trial_watching == TRIAL_WATCH_NONE && !stc_trial_taken)
+        return;
+    stc_trial_watching = TRIAL_WATCH_NONE;
+    stc_trial_taken = false;
+    LabOptions_Record[OPTREC_HMNMODE].val = RECMODE_HMN_OFF;
+    LabOptions_Record[OPTREC_HMNSLOT].val = 1;
+    LabOptions_Record[OPTREC_CPUSLOT].val = stc_trial_cpu_slot_val;
+    Record_ChangeMode_Common();
+}
+
+// The Lab's CPU slot chances back to its own: the filled slots shared evenly,
+// as loading a recording gives them (17, 17, 17, 17, 16, 16 for six).
+static void Trials_EvenChances(void)
+{
+    if (!stc_trial_chances_set)
+        return;
+    stc_trial_chances_set = false;
+    s16 *chances[REC_SLOTS];
+    int n = 0;
+    for (int i = 0; i < REC_SLOTS; i++) {
+        EventOption *o = &LabOptions_SlotChancesCPU[OPTSLOTCHANCE_1 + i];
+        o->val = 0;
+        o->disable = rec_data.cpu_inputs[i]->num == 0;
+        if (!o->disable)
+            chances[n++] = &o->val;
+    }
+    DistributeChances(chances, n);
+}
+
+// Try It's attempts from here on: CPU Slot Random, each filled slot as likely
+// as zekku says (an empty slot's chance dropped, the rest scaled to 100, what
+// rounding leaves to the likeliest). Record_RerollSlotRNG picks at every
+// restore.
+static void Trials_UseChances(void)
+{
+    // a tiered Trial's second tier: Phillip's options only, the real game out
+    int skip_real = Trials_Tier2();
+    int sum = 0;
+    for (int i = skip_real ? 1 : 0; i < REC_SLOTS; i++)
+        if (rec_data.cpu_inputs[i]->num != 0)
+            sum += stc_trial_chance[i];
+    if (sum <= 0)
+        return;                 // nothing but slot 1 to play, which it does
+    int left = 100, top = -1;
+    for (int i = 0; i < REC_SLOTS; i++) {
+        EventOption *o = &LabOptions_SlotChancesCPU[OPTSLOTCHANCE_1 + i];
+        if (skip_real && i == 0 && rec_data.cpu_inputs[i]->num != 0) {
+            // enabled at 0, never picked (disabled, the Lab would hand a filled
+            // slot an even share again)
+            o->val = 0;
+            o->disable = 0;
+            continue;
+        }
+        if (rec_data.cpu_inputs[i]->num == 0) {
+            o->val = 0;
+            o->disable = 1;
+            continue;
+        }
+        // enabled even at 0: a filled slot the Lab finds disabled gets an even share
+        o->disable = 0;
+        o->val = stc_trial_chance[i] * 100 / sum;
+        left -= o->val;
+        if (top < 0 || stc_trial_chance[i] > stc_trial_chance[top])
+            top = i;
+    }
+    LabOptions_SlotChancesCPU[OPTSLOTCHANCE_1 + top].val += left;
+    LabOptions_Record[OPTREC_CPUSLOT].val = 0;  // Random
+    stc_trial_cpu_slot_val = 0;
+    stc_trial_chances_set = true;
+}
+
+// An attempt of yours, counted with the CPU slot it was against and the Trial
+// it was (its run record's v2: the slot, 1-6, in the low byte; the Trial's row
+// in the request's goal table, from 1, in the high byte; 0 for a Trial the
+// request doesn't name)
+static void Trials_Attempt(int passed)
+{
+    int row = stc_trial_has_goal && stc_trial_goal_row < 128 ? stc_trial_goal_row : 0;
+    event_vars->Practice_Detail(stc_trial_progress, stc_trial_target_n,
+                                (Record_GetSlot(1) + 1) | (row << 8));
+    event_vars->Practice_Attempt(passed, stc_trial_progress, stc_trial_target_n);
+}
+
+static int Trials_Clears(void)
+{
+    return stc_trial_has_goal && stc_trial_goal.clears ? stc_trial_goal.clears : TRIAL_CLEARS;
+}
+
+static u8 *Trials_Greats(void)
+{
+    return &stc_trial_greats[stc_trials_cur >= 0 && stc_trials_cur < TRIAL_SET_MAX ? stc_trials_cur : 0];
+}
+
+// E. Phillip's options as the next tier: a tiered Trial (zekku's flag, with
+// slot chances) is played against their real game (CPU slot 1) until it is
+// cleared, then against Phillip's options (slots 2-6 by his odds, the real
+// game left out), with Greats of its own
+static u8 stc_trial_greats2[TRIAL_SET_MAX];
+static int Trials_Tiered(void)
+{
+    return stc_trial_weighted && stc_trial_has_goal && (stc_trial_goal.flags & TRIAL_GOAL_TIERED);
+}
+static int Trials_Tier2(void)
+{
+    return Trials_Tiered() && *Trials_Greats() >= Trials_Clears();
+}
+static u8 *Trials_Greats2(void)
+{
+    return &stc_trial_greats2[stc_trials_cur >= 0 && stc_trials_cur < TRIAL_SET_MAX ? stc_trials_cur : 0];
+}
+// the attempts pick their CPU slot by zekku's chances: always, or a tiered
+// Trial's second tier
+static int Trials_Weighted(void)
+{
+    return stc_trial_weighted && (!Trials_Tiered() || Trials_Tier2());
+}
+// the Trial done: its (last) tier cleared
+static int Trials_Done(void)
+{
+    return Trials_Tiered() ? *Trials_Greats2() >= Trials_Clears() : *Trials_Greats() >= Trials_Clears();
+}
+
+// the attempt is decided: counted, said big for half a second with a sound,
+// then the moment starts over at Ready (Trials_Think)
+static void Trials_Result(int great, const char *text)
+{
+    if (stc_trial_result != TRIAL_RESULT_NONE || !stc_trial_attempting)
+        return;
+    stc_trial_result = great ? TRIAL_RESULT_GREAT : TRIAL_RESULT_MISS;
+    stc_trial_result_timer = 0;
+    Trials_Copy(stc_trial_result_text, text, sizeof(stc_trial_result_text));
+    if (great) {
+        // (K: a Great in Practice is said, never counted toward the clear)
+        if (stc_trial_scored) {
+            stc_trial_cleared = true;
+            u8 *g = Trials_Tier2() ? Trials_Greats2() : Trials_Greats();
+            if (*g < 255)
+                (*g)++;
+        }
+        SFX_PlayCommon(1);
+    } else {
+        SFX_PlayCommon(3);
+    }
+    if (stc_trial_scored)
+        Trials_Attempt(great);
+    else
+        Trials_Unscored();
+    // a result is never lost to Dolphin closing: written now, while it is up
+    event_vars->Practice_Save();
+    Trials_KeepStart();     // J: After the Result: Keep Going
+    Trials_HUDBuild();
+}
+
+// G: an attempt that cannot be judged - its lead-in did not play out as the
+// real game, the opening hit never landing on you: said, never counted (a
+// hands-off attempt is never a pass because the setup went another way)
+static void Trials_Void(const char *text)
+{
+    if (stc_trial_result != TRIAL_RESULT_NONE || !stc_trial_attempting)
+        return;
+    stc_trial_result = TRIAL_RESULT_MISS;
+    stc_trial_result_timer = 0;
+    Trials_Copy(stc_trial_result_text, text, sizeof(stc_trial_result_text));
+    SFX_PlayCommon(3);
+    Trials_KeepStart();     // J: After the Result: Keep Going
+    Trials_HUDBuild();
+}
+
+// a Trial judged on a B goal (hits, the stock, the DI)
+static int Trials_Judged(void)
+{
+    if (!stc_trial_has_goal)
+        return false;
+    int g = stc_trial_goal.goal;
+    return g == TRIAL_GOAL_HITS || g == TRIAL_GOAL_KILL || g == TRIAL_GOAL_DI
+        || g == TRIAL_GOAL_ESCAPE;
+}
+
+// G: frames of your own real game before you take over (0: none)
+static int Trials_Lead(void)
+{
+    // (I: every judged goal; zekku sends none for one it starts on the moment)
+    return Trials_Judged() ? stc_trial_goal.lead : 0;
+}
+
+// I: a Trial of yours with a lead-in (Record_Update: the load's frame plays
+// the recording's first input)
+static int Trials_LeadHolds(void)
+{
+    return stc_trial_mode == TRIAL_TRY && !stc_trial_learning && Trials_Lead() > 0;
+}
+
+// G: the punish on you is over, or its time is up, with you alive: how it went
+static void Trials_EscapeVerdict(FighterData *hmn_data, int over)
+{
+    char say[TRIAL_HUD_TEXT];
+    int taken = stc_trial_p0 < 0 ? 0 : (int)(hmn_data->dmg.percent - stc_trial_p0 + 0.5f);
+    if (taken < 0)
+        taken = 0;
+    if (taken > 999)
+        taken = 999;
+    if (!stc_trial_hit_taken) {
+        Trials_Void(TRIAL_VOID_TEXT);
+    } else if (stc_trial_goal.flags & TRIAL_GOAL_LOST) {
+        Trials_Result(true, over ? "GREAT! Got out alive" : "GREAT! Survived");
+    } else if (taken < stc_trial_goal.n) {
+        sprintf(say, "GREAT! Took only %d%%", taken);
+        Trials_Result(true, say);
+    } else {
+        sprintf(say, "MISS - took %d%% (goal: under %d%%)", taken, stc_trial_goal.n);
+        Trials_Result(false, say);
+    }
+}
+
+// slippi-js's predicates (common.ts; zekku's conversions.py), on an action state
+static int Trials_InControl(int s)
+{
+    return (0x0E <= s && s <= 0x18) || (0x27 <= s && s <= 0x29) || (0x2C < s && s <= 0x40)
+        || s == 0xD4;
+}
+static int Trials_Stunned(int s)
+{
+    return (0x4B <= s && s <= 0x5B) || s == 0x26 || s == 0xB9 || s == 0xC1   // damaged
+        || (0xDF <= s && s <= 0xE8)                                         // grabbed
+        || (((0x10A <= s && s <= 0x130) || (0x147 <= s && s <= 0x152)) && s != 0x125);
+}
+
+// a B goal on this frame of an attempt: `hit` a hit of anything's landed on
+// the CPU (the move the moment starts in too), `own` one of a move of yours
+static void Trials_Judge(FighterData *hmn_data, GOBJ *hmn, FighterData *cpu_data, int hit, int own)
+{
+    int s = cpu_data->state_id;
+    int dead = ASID_DEADDOWN <= s && s <= ASID_DEADUPFALLHITCAMERAICE;
+    char say[TRIAL_HUD_TEXT];
+    if (own)
+        stc_trial_own = true;
+    // the punish, by Slippi's rule: over once they've been in control 46 frames
+    if (Trials_Stunned(s))
+        stc_trial_reset = 0;
+    else if (stc_trial_reset == 0 && Trials_InControl(s))
+        stc_trial_reset = 1;
+    else if (stc_trial_reset > 0)
+        stc_trial_reset++;
+    int over = stc_trial_reset > TRIAL_PUNISH_RESET;
+
+    switch (stc_trial_goal.goal) {
+    case TRIAL_GOAL_HITS:
+        if (hit) {
+            stc_trial_hits++;
+            Trials_HUDBuild();
+        }
+        // the ledge is yours too: a ledge-hog takes a stock with no hit
+        if (hmn_data->state_id == ASID_CLIFFCATCH || hmn_data->state_id == ASID_CLIFFWAIT)
+            stc_trial_own = true;
+        if (dead) {
+            // better than more hits, when it was yours: a CPU that falls with
+            // nothing of yours on it is no more a pass than in the stock goal
+            Trials_Result(stc_trial_own, stc_trial_own ? "GREAT! Stock taken"
+                                                       : "MISS - they fell on their own");
+        } else if (stc_trial_hits >= stc_trial_goal.n) {
+            sprintf(say, "GREAT! %d hits", stc_trial_hits);
+            Trials_Result(true, say);
+        } else if (over) {
+            sprintf(say, "MISS - %d of %d hits", stc_trial_hits, stc_trial_goal.n);
+            Trials_Result(false, say);
+        }
+        break;
+    case TRIAL_GOAL_KILL: {
+        // the ledge is yours too: a ledge-hog takes a stock with no hit
+        int hs = hmn_data->state_id;
+        if (hs == ASID_CLIFFCATCH || hs == ASID_CLIFFWAIT)
+            stc_trial_own = true;
+        if (dead) {
+            Trials_Result(stc_trial_own, stc_trial_own ? "GREAT! Stock taken"
+                                                       : "MISS - they fell on their own");
+        } else if (stc_trial_goal.flags & TRIAL_GOAL_PUNISH) {
+            if (over)
+                Trials_Result(false, "MISS - they got out");
+        } else if (cpu_data->phys.air_state == 0 && Trials_InControl(s)) {
+            Trials_Result(false, "MISS - they got back");
+        }
+        break;
+    }
+    case TRIAL_GOAL_DI: {
+        int victim = IsHitlagVictim(hmn);
+        if (stc_trial_di == 0 && victim && hmn_data->dmg.atk_instance_hurtby != stc_trial_hmn_lasthit) {
+            stc_trial_hmn_lasthit = hmn_data->dmg.atk_instance_hurtby;
+            stc_trial_di = 1;
+        }
+        if (stc_trial_di == 1) {
+            if (hmn_data->flags.hitlag) {
+                stc_trial_di_x = hmn_data->input.lstick.X;
+                stc_trial_di_y = hmn_data->input.lstick.Y;
+            } else {
+                // the hitlag is over: the stick on its last frame is the DI
+                stc_trial_di = 2;
+                float mag = sqrtf(stc_trial_di_x * stc_trial_di_x + stc_trial_di_y * stc_trial_di_y);
+                int ok = false;
+                if (mag >= 0.5f && stc_trial_goal.di >= 0) {
+                    float a = atan2(stc_trial_di_y, stc_trial_di_x) * 180.f / M_PI;
+                    float d = a - stc_trial_goal.di;
+                    while (d > 180.f) d -= 360.f;
+                    while (d < -180.f) d += 360.f;
+                    ok = fabs(d) <= stc_trial_goal.di_tol;
+                }
+                Trials_Result(ok, ok ? "GREAT! DI'd away" : "MISS - DI was in");
+            }
+        }
+        break;
+    }
+    case TRIAL_GOAL_ESCAPE: {
+        // judged from the frame you take over: the lead-in is your real game's
+        if (!stc_trial_handed)
+            break;
+        int hs = hmn_data->state_id;
+        if (stc_trial_p0 < 0)
+            stc_trial_p0 = hmn_data->dmg.percent;
+        if (IsHitlagVictim(hmn) || Trials_Stunned(hs))
+            stc_trial_hit_taken = true;
+        // the opening hit lands on the takeover's frame in the real game: not
+        // on you 3 frames on, the lead-in went another way (tm_replay's
+        // savestate is not every bit of the game's state) - nothing to judge
+        if (!stc_trial_hit_taken && Record_GetCurrFrame() > Trials_Lead() + TRIAL_HIT_SLACK) {
+            Trials_Void(TRIAL_VOID_TEXT);
+            break;
+        }
+        if (ASID_DEADDOWN <= hs && hs <= ASID_DEADUPFALLHITCAMERAICE) {
+            Trials_Result(false, "MISS - lost the stock");
+            break;
+        }
+        if (own) {
+            Trials_Result(true, "GREAT! Hit back");
+            break;
+        }
+        // the punish on you, by Slippi's rule: over once you've been in control 46 frames
+        if (!stc_trial_hit_taken)
+            break;
+        if (Trials_Stunned(hs))
+            stc_trial_hreset = 0;
+        else if (stc_trial_hreset == 0 && Trials_InControl(hs))
+            stc_trial_hreset = 1;
+        else if (stc_trial_hreset > 0)
+            stc_trial_hreset++;
+        if (stc_trial_hreset > TRIAL_PUNISH_RESET)
+            Trials_EscapeVerdict(hmn_data, true);
+        break;
+    }
+    }
+}
+
+// an attempt's time is up with no result yet: a miss, said as what it got to
+static void Trials_TimeUp(FighterData *hmn_data)
+{
+    char say[TRIAL_HUD_TEXT];
+    // L: a watch taken over is judged on nothing: Ready again - or, Keep
+    // Going, play on
+    if (stc_trial_taken) {
+        if (Trials_KeepOn()) {
+            Trials_KeepStart();
+            Trials_HUDBuild();
+            return;
+        }
+        Trials_Again();
+        return;
+    }
+    if (Trials_Judged()) {
+        if (stc_trial_goal.goal == TRIAL_GOAL_ESCAPE) {
+            // the real punish's end and a little after: alive, so how much it cost
+            Trials_EscapeVerdict(hmn_data, false);
+            return;
+        }
+        switch (stc_trial_goal.goal) {
+        case TRIAL_GOAL_HITS:
+            sprintf(say, "MISS - %d of %d hits", stc_trial_hits, stc_trial_goal.n);
+            break;
+        case TRIAL_GOAL_KILL:
+            sprintf(say, stc_trial_goal.flags & TRIAL_GOAL_PUNISH ? "MISS - they got out"
+                                                                 : "MISS - they lived");
+            break;
+        default:
+            sprintf(say, stc_trial_di ? "MISS - DI was in" : "MISS - no hit to DI");
+        }
+        Trials_Result(false, say);
+        return;
+    }
+    if (stc_trial_target_n > 0) {
+        sprintf(say, stc_trial_steps_n > 0 ? "MISS - %d of %d steps" : "MISS - %d of %d hits",
+                stc_trial_progress, stc_trial_target_n);
+        Trials_Result(false, say);
+        return;
+    }
+    // nothing to judge: Ready again - or, Keep Going, play on
+    if (Trials_KeepOn() && stc_trial_attempting) {
+        Trials_KeepStart();
+        Trials_HUDBuild();
+        return;
+    }
+    Record_LoadSavestate(rec_state);
+}
+
+// one side's hits this frame against the real game's (`real`, frames from the
+// savestate, 0xFFFF none): a hit now not near any of them, or one of them
+// passed with no hit near it, is the attempt going its own way
+static int Trials_Off(const u16 *real, u8 *met, int t, int hit, int slack)
+{
+    int off = false, matched = !hit;
+    for (int i = 0; i < 8; i++) {
+        if (real[i] == 0xFFFF)
+            continue;
+        int d = t - (int)real[i];
+        if (hit && !(*met & (1 << i)) && d >= -TRIAL_HIT_SLACK && d <= TRIAL_HIT_SLACK) {
+            *met |= 1 << i;
+            matched = true;
+        }
+        if (!(*met & (1 << i)) && d > slack)
+            off = true;
+    }
+    return off || !matched;
+}
+
+// H: how far the CPU's recording is played from the attempt's frame (Record_Update)
+int Trials_CPUShift(void)
+{
+    if (stc_trial_mode != TRIAL_TRY || !stc_trial_attempting || stc_trial_departed
+            || stc_trial_watching != TRIAL_WATCH_NONE)
+        return 0;
+    return stc_trial_cpu_shift;
+}
+
+// H: a hit of yours on the CPU near one of the real game's it has not had
+// yet (more than 3 frames off, up to TRIAL_RETIME either way, the nearest):
+// the recording re-timed to it. Returns the attempt's frame on the CPU's
+// recording.
+static int Trials_Retime(int t, int cpu_hit)
+{
+    int tc = t - stc_trial_cpu_shift;
+    if (!cpu_hit)
+        return tc;
+    int best = -1, bd = TRIAL_RETIME + 1;
+    for (int i = 0; i < 8; i++) {
+        if (stc_trial_goal.cpu_hits[i] == 0xFFFF || (stc_trial_cpu_met & (1 << i)))
+            continue;
+        int d = tc - (int)stc_trial_goal.cpu_hits[i];
+        int ad = d < 0 ? -d : d;
+        if (ad < bd) {
+            bd = ad;
+            best = i;
+        }
+    }
+    // (within 3 frames it is the real game's own timing, as D has always
+    // taken it: no shift, so a replay of the real game stays the real game)
+    if (best >= 0 && bd > TRIAL_HIT_SLACK) {
+        stc_trial_cpu_shift += tc - (int)stc_trial_goal.cpu_hits[best];
+        tc = stc_trial_goal.cpu_hits[best];
+    }
+    return tc;
+}
+
+// the attempt against the real game's timeline, every frame: once it departs,
+// the CPU is the Lab's
+static int Trials_BeingHit(GOBJ *g, FighterData *d)
+{
+    int s = d->state_id;
+    return IsHitlagVictim(g) || Trials_Stunned(s) || (ASID_THROWNF <= s && s <= ASID_THROWNLWWOMEN);
+}
+
+// I: a hit this frame of the lead-in (or its opening's window) against the
+// real game's: marks the one it is (3 frames either side); true when it is
+// none of them
+static int Trials_LeadHit(const u16 *real, u8 *met, int t, int hit)
+{
+    if (!hit)
+        return false;
+    for (int i = 0; i < 8; i++) {
+        if (real[i] == 0xFFFF || (*met & (1 << i)))
+            continue;
+        int d = t - (int)real[i];
+        if (d >= -TRIAL_HIT_SLACK && d <= TRIAL_HIT_SLACK) {
+            *met |= 1 << i;
+            return false;
+        }
+    }
+    return true;
+}
+
+// I: one of the real game's hits up to the handover (the opening hit on its
+// frame too) that has not come 3 frames after it
+static int Trials_LeadMissed(const u16 *real, u8 met, int t, int lead)
+{
+    for (int i = 0; i < 8; i++)
+        if (real[i] != 0xFFFF && (int)real[i] <= lead && !(met & (1 << i))
+                && t - (int)real[i] > TRIAL_HIT_SLACK)
+            return true;
+    return false;
+}
+
+static void Trials_Departure(GOBJ *hmn, FighterData *hmn_data, GOBJ *cpu, FighterData *cpu_data)
+{
+    // (each frame's percents, whatever happens below: the next frame's rise is
+    // from these; a rise counts only from the frame just before, so a
+    // savestate's load - the percents jumping from the Lab's own match to the
+    // moment's - is never a hit)
+    int t = Record_GetCurrFrame();
+    float hp = hmn_data->dmg.percent, cp = cpu_data->dmg.percent;
+    int next = stc_trial_pct_t >= 0 && t == stc_trial_pct_t + 1;
+    int hmn_hit = next && stc_trial_hmn_pct >= 0 && hp > stc_trial_hmn_pct + TRIAL_HIT_RISE
+        && Trials_BeingHit(hmn, hmn_data);
+    int cpu_hit = next && stc_trial_cpu_pct >= 0 && cp > stc_trial_cpu_pct + TRIAL_HIT_RISE
+        && Trials_BeingHit(cpu, cpu_data);
+    stc_trial_hmn_pct = hp;
+    stc_trial_cpu_pct = cp;
+    stc_trial_pct_t = t;
+    if (!stc_trial_has_goal || !(stc_trial_goal.flags & TRIAL_GOAL_TIMELINE))
+        return;
+    // L: a watch of your game marks the real game's hits it plays (3 frames
+    // either side), which are had if you take it over
+    if (stc_trial_watching == TRIAL_WATCH_REAL) {
+        Trials_LeadHit(stc_trial_goal.cpu_hits, &stc_trial_lead_cpu_met, t, cpu_hit);
+        Trials_LeadHit(stc_trial_goal.hmn_hits, &stc_trial_lead_hmn_met, t, hmn_hit);
+        return;
+    }
+    if (!stc_trial_attempting || stc_trial_watching != TRIAL_WATCH_NONE)
+        return;
+    // I: the lead-in, every slot - your real game until the handover, then
+    // the window its opening hit may come in (L: none in a watch taken over,
+    // which is judged on nothing)
+    int lead = Trials_Lead();
+    if (lead > 0 && t <= lead + TRIAL_HIT_SLACK + 1 && !stc_trial_taken) {
+        int extra = Trials_LeadHit(stc_trial_goal.cpu_hits, &stc_trial_lead_cpu_met, t, cpu_hit)
+            | Trials_LeadHit(stc_trial_goal.hmn_hits, &stc_trial_lead_hmn_met, t, hmn_hit);
+        if (extra && t < lead) {
+            Trials_Void(TRIAL_VOID_EXTRA);
+            return;
+        }
+        if (Trials_LeadMissed(stc_trial_goal.cpu_hits, stc_trial_lead_cpu_met, t, lead)
+                || Trials_LeadMissed(stc_trial_goal.hmn_hits, stc_trial_lead_hmn_met, t, lead)) {
+            Trials_Void(TRIAL_VOID_TEXT);
+            return;
+        }
+    }
+    // D and H against the real game's timeline: only after the handover (the
+    // lead-in is the real game, played as it was), and only while the CPU
+    // plays slot 1, the real game's recording - with one of Phillip's options
+    // (slots 2-6) the CPU's hits are that run's, and the first difference
+    // from the real game made it "depart" and become the Lab's CPU, cutting
+    // the option short
+    if (stc_trial_departed || !stc_trial_handed || Record_GetSlot(1) != 0) {
+        if (!stc_trial_handed) {
+            // (the hits the lead-in had are the real game's: met)
+            stc_trial_cpu_met = stc_trial_lead_cpu_met;
+            stc_trial_hmn_met = stc_trial_lead_hmn_met;
+        }
+        return;
+    }
+    // (a real hit on the CPU is missed only TRIAL_RETIME frames after it: a
+    // hit of yours that late is still that one, re-timed)
+    int tc = Trials_Retime(t, cpu_hit);
+    int off = Trials_Off(stc_trial_goal.cpu_hits, &stc_trial_cpu_met, tc, cpu_hit, TRIAL_RETIME);
+    off |= Trials_Off(stc_trial_goal.hmn_hits, &stc_trial_hmn_met, tc, hmn_hit, TRIAL_HIT_SLACK);
+    if (off) {
+        stc_trial_departed = true;
+        stc_playback_cancelled_cpu = true;      // Record's path: the Lab's CPU from here
+    }
+}
+
+// the frame the attempt is judged up to: zekku's, or the recording's end
+static int Trials_EndFrame(void)
+{
+    if (stc_trial_has_goal && stc_trial_goal.end > 0)
+        return stc_trial_goal.end;
+    RecInputData *in = rec_data.cpu_inputs[Record_GetSlot(1)];
+    return in->num > 0 ? in->num : 300;
+}
+
+void Trials_OnMemcardLoad(int slot, int file_no)
+{
+    stc_trial_slot = slot;
+    stc_trial_file = file_no;
+    stc_trials_cur = -1;
+    for (int i = 0; i < stc_trials_n; i++)
+        if (stc_trials[i].file_no == file_no)
+            stc_trials_cur = i;
+}
+
+// One id per move a player would name: every angle of a tilt or smash is the
+// same move, a special is its own state (they differ per character).
+static int Trials_MoveClass(int state)
+{
+    if (ASID_ATTACK11 <= state && state <= ASID_ATTACK13) return ASID_ATTACK11;
+    if (ASID_ATTACK100START <= state && state <= ASID_ATTACK100END) return ASID_ATTACK100START;
+    if (ASID_ATTACKS3HI <= state && state <= ASID_ATTACKS3LW) return ASID_ATTACKS3S;
+    if (ASID_ATTACKS4HI <= state && state <= ASID_ATTACKS4LW) return ASID_ATTACKS4S;
+    // a grab is one move from the reach to the hold (a grab lands as it pulls in)
+    if (state == ASID_CATCHDASH || state == ASID_CATCHPULL || state == ASID_CATCHDASHPULL
+            || state == ASID_CATCHWAIT)
+        return ASID_CATCH;
+    if (state == ASID_CLIFFATTACKSLOW) return ASID_CLIFFATTACKQUICK;
+    if (state == ASID_DOWNATTACKD) return ASID_DOWNATTACKU;
+    return state;
+}
+
+static const char *Trials_MoveName(int move)
+{
+    switch (move)
+    {
+    case ASID_ATTACK11: return "jab";
+    case ASID_ATTACK100START: return "rapid jab";
+    case ASID_ATTACKDASH: return "dash attack";
+    case ASID_ATTACKS3S: return "ftilt";
+    case ASID_ATTACKHI3: return "utilt";
+    case ASID_ATTACKLW3: return "dtilt";
+    case ASID_ATTACKS4S: return "fsmash";
+    case ASID_ATTACKHI4: return "usmash";
+    case ASID_ATTACKLW4: return "dsmash";
+    case ASID_ATTACKAIRN: return "nair";
+    case ASID_ATTACKAIRF: return "fair";
+    case ASID_ATTACKAIRB: return "bair";
+    case ASID_ATTACKAIRHI: return "uair";
+    case ASID_ATTACKAIRLW: return "dair";
+    case ASID_CATCH: return "grab";
+    case ASID_CATCHATTACK: return "pummel";
+    case ASID_THROWF: return "fthrow";
+    case ASID_THROWB: return "bthrow";
+    case ASID_THROWHI: return "uthrow";
+    case ASID_THROWLW: return "dthrow";
+    case ASID_CLIFFATTACKQUICK: return "ledge attack";
+    case ASID_DOWNATTACKU: return "getup attack";
+    }
+    return move >= 341 ? "special" : "hit";
+}
+
+// The checklist on screen, for as long as the trial is up: the moves to land
+// in order, ticked off as they go in. A 2D fighter's trial list, near enough.
+// (It used to be one OSD message, which faded a few seconds in and left
+// nothing to follow - and with nothing on screen a one-move trial looked like
+// it was passing by itself.)
+// text into a buffer of `size`, cut to fit (the game has no snprintf)
+static void Trials_Copy(char *dst, const char *src, int size)
+{
+    int k = 0;
+    for (; k < size - 1 && src[k]; k++)
+        dst[k] = src[k];
+    dst[k] = 0;
+}
+
+// the goal in words, for the Ready screen and the panel ("" when there is none to say)
+static void Trials_GoalText(char *out, int size)
+{
+    out[0] = 0;
+    if (stc_trial_punish != NULL && stc_trial_punish[0]) {
+        Trials_Copy(out, "Punish it - ", size);
+        int k = strlen(out);
+        Trials_Copy(out + k, stc_trial_punish, size - k);
+        return;
+    }
+    if (!stc_trial_has_goal)
+        return;
+    switch (stc_trial_goal.goal) {
+    case TRIAL_GOAL_HITS: sprintf(out, "Keep it going - %d hits", stc_trial_goal.n); break;
+    case TRIAL_GOAL_KILL: sprintf(out, "Take the stock"); break;
+    case TRIAL_GOAL_DI: sprintf(out, "DI it away"); break;
+    case TRIAL_GOAL_ESCAPE:
+        if (stc_trial_goal.flags & TRIAL_GOAL_LOST)
+            sprintf(out, "Survive");
+        else
+            sprintf(out, "Take under %d%%", stc_trial_goal.n);
+        break;
+    }
+}
+
+// G: what Phillip did most, as a hint (never the goal): the DI zekku sends
+static const char *Trials_DIWord(int di)
+{
+    if (di < 0)
+        return NULL;
+    static const char *dirs[8] = {"right", "up-right", "up", "up-left", "left", "down-left",
+                                  "down", "down-right"};
+    return dirs[((di + 22) % 360) / 45];
+}
+
+// K: a row of the panel saying whether attempts count - "Practice: not
+// counted", or "Scored:" and the Greats of the clears it takes (E: once their
+// real game is cleared, Phillip's options'). Returns 1.
+static int Trials_ScoreRow(TrialPanelRow *r, int scored)
+{
+    int need = Trials_Clears();
+    if (!scored) {
+        sprintf(r->label, "Practice:");
+        sprintf(r->info, "not counted");
+        return 1;
+    }
+    sprintf(r->label, "Scored:");
+    if (Trials_Tier2()) {
+        int g2 = *Trials_Greats2();
+        if (g2 >= need)
+            sprintf(r->info, "Phillip's options cleared");
+        else
+            sprintf(r->info, "Phillip's options, Great %d / %d", g2 & 0xFF, need & 0xFF);
+    } else {
+        int g = *Trials_Greats();
+        if (g >= need)
+            sprintf(r->info, "Cleared - Great %d / %d", need & 0xFF, need & 0xFF);
+        else
+            sprintf(r->info, "Great %d / %d", g & 0xFF, need & 0xFF);
+    }
+    return 1;
+}
+
+// The Ready screen's lines, as rows of the panel (label, info), in
+// stc_trial_panel - drawn as one card in the middle (Trials_HUD_GX) and read
+// back out of RAM by the end-to-end tests. Returns how many.
+static int Trials_ReadyRows(void)
+{
+    int n = 0;
+    TrialPanelRow *r = stc_trial_panel;
+    if (stc_trials_cur >= 0 && stc_trials_n > 0)
+        sprintf(r[n].label, "Moment %d/%d", stc_trials_cur + 1, stc_trials_n);
+    else
+        sprintf(r[n].label, "Moment");
+    Trials_Copy(r[n].info, stc_trial_has_goal ? stc_trial_goal.kind : "", TRIAL_HUD_TEXT);
+    n++;
+    char goal[64];
+    Trials_GoalText(goal, sizeof(goal));
+    if (goal[0]) {
+        sprintf(r[n].label, "Goal:");
+        Trials_Copy(r[n].info, goal, TRIAL_HUD_TEXT);
+        n++;
+    } else if (stc_trial_has_goal && stc_trial_goal.goal == TRIAL_GOAL_FREE) {
+        sprintf(r[n].label, "Free play - no goal");
+        r[n].info[0] = 0;
+        n++;
+    }
+    // G: Phillip's DI as a hint, labeled as his (the goal is the outcome)
+    if (stc_trial_has_goal && stc_trial_goal.goal == TRIAL_GOAL_ESCAPE
+            && Trials_DIWord(stc_trial_goal.di) != NULL) {
+        sprintf(r[n].label, "Phillip:");
+        sprintf(r[n].info, "DI %s", Trials_DIWord(stc_trial_goal.di));
+        n++;
+    }
+    // K: whether the next attempt counts, and the Greats so far when it does
+    if (stc_trial_target_n > 0)
+        n += Trials_ScoreRow(&r[n], Trials_ScoredOn());
+    sprintf(r[n].label, "Move to start");
+    r[n].info[0] = 0;
+    n++;
+    sprintf(r[n].label, "D-Down:");
+    sprintf(r[n].info, "Watch your game");
+    n++;
+    if (Trials_HasLine()) {
+        sprintf(r[n].label, "D-Up:");
+        sprintf(r[n].info, "Watch Phillip");
+        n++;
+    }
+    // (D-Left/Right are the Lab's Load / Save State; the other moments of a
+    // set are in the menu: Start opens it)
+    if (stc_trials_n > 1) {
+        sprintf(r[n].label, "Start:");
+        sprintf(r[n].info, "Other Moments");
+        n++;
+    }
+    return n;
+}
+
+// K: an attempt's panel says whether it counts: Try It with something to judge
+static int Trials_ScoreShown(void)
+{
+    return stc_trial_mode == TRIAL_TRY && !stc_trial_learning && stc_trial_target_n > 0
+        && stc_trial_watching == TRIAL_WATCH_NONE;
+}
+// K: the attempt under way's (until its result), else the next one's
+static int Trials_ScoredNow(void)
+{
+    return stc_trial_attempting && stc_trial_result == TRIAL_RESULT_NONE ? stc_trial_scored
+                                                                         : Trials_ScoredOn();
+}
+
+// J: the rows saying what to press while playing on after a result (0: none)
+// (L: and while Watch your game plays, how to take it over)
+static int Trials_KeptRowsN(void)
+{
+    if (stc_trial_watching == TRIAL_WATCH_REAL && !stc_trial_ready)
+        return 1;
+    return !Trials_Kept() || stc_trial_ready ? 0 : 1;
+}
+
+static void Trials_HUDBuild(void)
+{
+    int n = 0;
+    if (stc_trial_mode == TRIAL_TRY && stc_trial_ready) {
+        n = Trials_ReadyRows();
+        goto rows_done;
+    }
+    char *label = stc_trial_panel[n].label, *info = stc_trial_panel[n].info;
+    if (stc_trials_cur >= 0 && stc_trials_n > 0)
+        sprintf(label, "Moment %d/%d", stc_trials_cur + 1, stc_trials_n);
+    else
+        sprintf(label, "Moment");
+    // L: a watch of your game taken over
+    if (stc_trial_taken) {
+        sprintf(info, "Free Play");
+        n++;
+        goto rows_done;
+    }
+    if (stc_trial_result != TRIAL_RESULT_NONE)
+        Trials_Copy(info, stc_trial_result_text, TRIAL_HUD_TEXT);
+    else if (stc_trial_watching == TRIAL_WATCH_REAL)
+        sprintf(info, "Your Game");
+    else if (stc_trial_watching == TRIAL_WATCH_PHILLIP)
+        sprintf(info, "Phillip's Game");
+    else if (stc_trial_cleared)
+        sprintf(info, "CLEAR!");
+    else if (stc_trial_learning || stc_trial_target_n < 0 || stc_trial_mode == TRIAL_DEMO)
+        sprintf(info, "watch the demo");    // (Watch Demo judges nothing: never "0 of 2")
+    else if (stc_trial_target_n == 0)
+        sprintf(info, stc_trial_steps_n > 0 ? "watch the demo" : "no hits to copy");
+    else
+        sprintf(info, stc_trial_steps_n > 0 ? "%d of %d done" : "%d of %d landed",
+                stc_trial_progress, stc_trial_target_n);
+    // a B goal: where it stands, and the goal under it
+    if (stc_trial_has_goal && stc_trial_watching == TRIAL_WATCH_NONE && stc_trial_mode == TRIAL_TRY
+            && (Trials_Judged() || stc_trial_goal.goal == TRIAL_GOAL_FREE)) {
+        if (stc_trial_result != TRIAL_RESULT_NONE)
+            ;                                   // (the result, said above)
+        else switch (stc_trial_goal.goal) {
+        case TRIAL_GOAL_HITS: sprintf(info, "%d of %d hits", stc_trial_hits, stc_trial_goal.n); break;
+        case TRIAL_GOAL_KILL: sprintf(info, "Take the stock"); break;
+        case TRIAL_GOAL_DI: sprintf(info, "DI it away"); break;
+        case TRIAL_GOAL_ESCAPE: sprintf(info, stc_trial_handed ? "Get out" : "Here it comes"); break;
+        default: sprintf(info, "Free play"); break;
+        }
+        n++;
+        char goal[64];
+        Trials_GoalText(goal, sizeof(goal));
+        if (goal[0]) {
+            sprintf(stc_trial_panel[n].label, "Goal:");
+            Trials_Copy(stc_trial_panel[n].info, goal, TRIAL_HUD_TEXT);
+            n++;
+        }
+        if (Trials_ScoreShown())
+            n += Trials_ScoreRow(&stc_trial_panel[n], Trials_ScoredNow());
+        goto rows_done;
+    }
+    n++;
+
+    // the punish zekku sent it with, in a line
+    if (stc_trial_punish != NULL && stc_trial_punish[0]) {
+        sprintf(stc_trial_panel[n].label, "Punish");
+        int k = 0;
+        for (; k < TRIAL_HUD_TEXT - 1 && stc_trial_punish[k]; k++)
+            stc_trial_panel[n].info[k] = stc_trial_punish[k];
+        stc_trial_panel[n].info[k] = 0;
+        n++;
+    }
+    // K: whether this attempt counts (one of the window's rows)
+    if (Trials_ScoreShown())
+        n += Trials_ScoreRow(&stc_trial_panel[n], Trials_ScoredNow());
+    int top = n;
+    int rows = TRIAL_HUD_ROWS - (top - 1);      // the punish's line takes one of them
+    rows -= Trials_KeptRowsN();                 // (J: and what to press while playing on)
+    int demo = stc_trial_learning || stc_trial_target_n < 0 || stc_trial_mode == TRIAL_DEMO
+        || stc_trial_watching != TRIAL_WATCH_NONE;
+
+    // zekku's steps: each one, ticked as the demo does it or as you do
+    if (stc_trial_steps_n > 0) {
+        int at = demo ? stc_trial_demo_pos : stc_trial_step_pos;
+        int first = 0;
+        if (stc_trial_steps_n > rows) {
+            first = at - rows / 2;
+            if (first > stc_trial_steps_n - rows) first = stc_trial_steps_n - rows;
+            if (first < 0) first = 0;
+        }
+        int next = at;
+        while (next < stc_trial_steps_n && stc_trial_steps[next].check == TRIAL_CHECK_WATCH)
+            next++;
+        for (int i = first; i < stc_trial_steps_n && n < top + rows; i++, n++) {
+            TrialStep *s = &stc_trial_steps[i];
+            sprintf(stc_trial_panel[n].label, "%d. %s", i + 1, s->label);
+            const char *say = " ";
+            if (s->check == TRIAL_CHECK_WATCH)
+                say = "(watch the demo)";
+            else if (i < at)
+                say = demo ? "in the demo" : "done";
+            else if (i == next && !demo)
+                say = "<- next";
+            sprintf(stc_trial_panel[n].info, "%s", say);
+        }
+        goto rows_done;
+    }
+
+    // the moves: a window around the one to land next, so a long trial still fits
+    int total = demo ? stc_trial_seq_n : stc_trial_target_n;
+    const u16 *moves = demo ? stc_trial_seq : stc_trial_target;
+    int first = 0;
+    if (total > rows) {
+        first = stc_trial_progress - rows / 2;
+        if (first > total - rows) first = total - rows;
+        if (first < 0) first = 0;
+    }
+    for (int i = first; i < total && n < top + rows; i++, n++) {
+        sprintf(stc_trial_panel[n].label, "%d. %s", i + 1, Trials_MoveName(moves[i]));
+        if (demo)
+            sprintf(stc_trial_panel[n].info, "in the demo");
+        else if (i < stc_trial_progress)
+            sprintf(stc_trial_panel[n].info, "done");
+        else if (i == stc_trial_progress)
+            sprintf(stc_trial_panel[n].info, "<- next");
+        else
+            sprintf(stc_trial_panel[n].info, " ");
+    }
+    // nothing to list yet (L: a watch says nothing in its place: its rows are
+    // Moment, Your Game and what takes it over)
+    if (n == top && stc_trial_watching == TRIAL_WATCH_NONE) {
+        sprintf(stc_trial_panel[n].label, "  ");
+        sprintf(stc_trial_panel[n].info, stc_trial_target_n == 0 ? "free play: nothing counted" : "...");
+        n++;
+    }
+rows_done:
+    // J: playing on after the result: what to press, under it
+    if (Trials_KeptRowsN() > 0 && n + Trials_KeptRowsN() <= TRIAL_HUD_ROWS + 2) {
+        int watch = stc_trial_watching == TRIAL_WATCH_REAL;     // (L)
+        sprintf(stc_trial_panel[n].label, watch ? "Any Input:" : "D-Down:");
+        sprintf(stc_trial_panel[n].info, watch ? "Take Over" : "Reset");
+        n++;
+    }
+    for (int i = 0; i < n; i++) {
+        stc_trial_hud_labelp[i] = stc_trial_panel[i].label;
+        stc_trial_hud_infop[i] = stc_trial_panel[i].info;
+    }
+    for (int i = n; i < TRIAL_HUD_ROWS + 2; i++)
+        stc_trial_panel[i].label[0] = stc_trial_panel[i].info[0] = 0;   // rows not on the panel
+    stc_trial_hud_rows = n;
+}
+
+// The Ready screen: one card in the middle of the screen, a line a row
+// ("Moment 2/5 - Missed Edgeguard", "Goal: Take the stock", "Move to start",
+// "D-Down: Watch your game"...), the first line larger.
+#define TRIAL_CARD_LINE 3.4f
+#define TRIAL_CARD_W 34.f
+// The card's and the result's text are texts of their own on the HUD's
+// canvas: the HUD's shared ones fit their text into a fixed width
+// (use_aspect), which squeezed every line longer than a word or two.
+#define TRIAL_CARD_TEXTS (TRIAL_HUD_ROWS + 3)
+#define TRIAL_RESULT_TEXT (TRIAL_CARD_TEXTS - 1)
+static Text *stc_trial_card[TRIAL_CARD_TEXTS];
+static int stc_trial_card_used = 0;     // drawn this frame (the rest hidden)
+
+static void Trials_CardText(int i, const char *s, Rect *at, float size)
+{
+    HUDCamData *hud = event_vars->hudcam_gobj->userdata;
+    Text *t = stc_trial_card[i];
+    if (t == NULL) {
+        t = Text_CreateText(2, hud->canvas);
+        t->kerning = 1;
+        t->align = 1;
+        t->use_aspect = 0;
+        t->viewport_scale.X = 0.1f;
+        t->viewport_scale.Y = 0.1f;
+        Text_AddSubtext(t, 0, 0, "");       // its shadow
+        Text_AddSubtext(t, 0, 0, "");
+        stc_trial_card[i] = t;
+    }
+    GXColor black = { 0, 0, 0, 255 }, white = { 255, 255, 255, 255 };
+    Text_SetColor(t, 0, &black);
+    Text_SetColor(t, 1, &white);
+    float x = at->x * 10.f + at->w * 5.f;
+    float y = at->y * -10.f + at->h * -5.f - 25.f;
+    Text_SetText(t, 0, s);
+    Text_SetText(t, 1, s);
+    Text_SetScale(t, 0, size, size);
+    Text_SetScale(t, 1, size, size);
+    Text_SetPosition(t, 0, x + 1.5f, y + 1.5f);
+    Text_SetPosition(t, 1, x, y);
+    t->hidden = hud->hide;
+}
+
+// the texts not drawn this frame hidden; `gone`: all of them freed
+static void Trials_CardRest(int from, int gone)
+{
+    for (int i = from; i < TRIAL_CARD_TEXTS; i++) {
+        if (stc_trial_card[i] == NULL)
+            continue;
+        if (gone) {
+            Text_Destroy(stc_trial_card[i]);
+            stc_trial_card[i] = NULL;
+        } else {
+            stc_trial_card[i]->hidden = true;
+        }
+    }
+}
+
+static void Trials_DrawCard(void)
+{
+    static char line[TRIAL_HUD_ROWS + 2][2 * TRIAL_HUD_TEXT + 4];
+    int n = stc_trial_hud_rows;
+    for (int i = 0; i < n; i++) {
+        TrialPanelRow *r = &stc_trial_panel[i];
+        Trials_Copy(line[i], r->label, sizeof(line[i]));
+        if (r->info[0]) {
+            int k = strlen(line[i]);
+            // "Goal: ...", "D-Down: ..." after a colon; "Moment 2/5 - Punish" else
+            Trials_Copy(line[i] + k, k > 0 && line[i][k - 1] == ':' ? " " : " - ",
+                        sizeof(line[i]) - k);
+            k = strlen(line[i]);
+            Trials_Copy(line[i] + k, r->info, sizeof(line[i]) - k);
+        }
+    }
+    float top = 11.f;
+    float h = TRIAL_CARD_LINE * n + 2.f;
+    Rect bg = { -TRIAL_CARD_W / 2, top - h, TRIAL_CARD_W, h };
+    GXColor dark = { 0, 0, 0, 170 };
+    event_vars->HUD_DrawRects(&bg, &dark, 1);
+    for (int i = 0; i < n && i < TRIAL_RESULT_TEXT; i++) {
+        Rect at = { -TRIAL_CARD_W / 2, top - 1.f - TRIAL_CARD_LINE * (i + 1), TRIAL_CARD_W,
+                    TRIAL_CARD_LINE };
+        Trials_CardText(i, line[i], &at, i == 0 ? 0.62f : 0.52f);
+    }
+    stc_trial_card_used = n < TRIAL_RESULT_TEXT ? n : TRIAL_RESULT_TEXT;
+}
+
+static void Trials_HUD_GX(GOBJ *gobj, int pass)
+{
+    if (pass != 2 || stc_trial_mode == TRIAL_OFF || stc_trial_hud_rows <= 0) {
+        if (pass == 2)
+            Trials_CardRest(0, false);
+        return;
+    }
+    if (stc_trial_mode == TRIAL_TRY && stc_trial_ready) {
+        Trials_DrawCard();
+        Trials_CardRest(stc_trial_card_used, false);
+        if (stc_trial_card[TRIAL_RESULT_TEXT] != NULL)
+            stc_trial_card[TRIAL_RESULT_TEXT]->hidden = true;
+        return;
+    }
+    Trials_CardRest(0, false);
+    event_vars->HUD_DrawInfoPanel(stc_trial_hud_labelp, stc_trial_hud_infop,
+                                  stc_trial_hud_rows);
+    // the result, big in the middle (J: playing on, for its half second only)
+    if (stc_trial_result != TRIAL_RESULT_NONE
+            && !(stc_trial_keep && stc_trial_result_timer >= TRIAL_RESULT_WAIT)) {
+        // (clear of the panel on the right: x 17 on)
+        Rect bg = { -19.f, 1.5f, 35.f, 7.f };
+        GXColor dark = stc_trial_result == TRIAL_RESULT_GREAT
+            ? (GXColor){ 10, 60, 20, 190 } : (GXColor){ 70, 10, 10, 190 };
+        event_vars->HUD_DrawRects(&bg, &dark, 1);
+        Rect at = { -19.f, 2.5f, 35.f, 5.f };
+        Trials_CardText(TRIAL_RESULT_TEXT, stc_trial_result_text, &at, 0.72f);
+    }
+}
+
+static void Trials_HUDShow(int on)
+{
+    if (on && stc_trial_hud == NULL) {
+        stc_trial_hud = GObj_Create(0, 0, 0);
+        GObj_AddGXLink(stc_trial_hud, Trials_HUD_GX, GXLINK_HUD, 80);
+    } else if (!on && stc_trial_hud != NULL) {
+        GObj_Destroy(stc_trial_hud);
+        stc_trial_hud = NULL;
+        stc_trial_hud_rows = 0;
+        Trials_CardRest(0, true);
+    }
+}
+
+// the export header of a file on the card (the same read as the import screen's)
+static ExportHeader *Trials_ReadHeader(int slot, char *file_name, void *buffer)
+{
+    CARDFileInfo info;
+    if (CARDOpen(slot, file_name, &info) != CARD_RESULT_READY)
+        return NULL;
+    if (CARDRead(&info, buffer, CARD_READ_SIZE, 0x1E00) != CARD_RESULT_READY) {
+        CARDClose(&info);
+        return NULL;
+    }
+    Memcard_Deobfuscate(buffer, CARD_READ_SIZE);
+    CARDClose(&info);
+    return buffer + 0x90;
+}
+
+static int Trials_NameCmp(const char *a, const char *b)
+{
+    while (*a && *a == *b) { a++; b++; }
+    return (u8)*a - (u8)*b;
+}
+
+// every "ML ..." recording on the card, sorted by name
+static void Trials_Scan(void)
+{
+    stc_trials_n = 0;
+    int slot = stc_trial_slot;
+    s32 mem_size, sector_size;
+    if (CARDProbeEx(slot, &mem_size, &sector_size) != CARD_RESULT_READY)
+        return;
+    stc_memcard_work->is_done = 0;
+    if (CARDMountAsync(slot, stc_memcard_work->work_area, 0, Memcard_RemovedCallback) != CARD_RESULT_READY)
+        return;
+    Memcard_Wait();
+    stc_memcard_work->is_done = 0;
+    if (CARDCheckAsync(slot, Memcard_RemovedCallback) == CARD_RESULT_READY) {
+        Memcard_Wait();
+        void *buffer = calloc(CARD_READ_SIZE);
+        for (int i = 0; i < CARD_MAX_FILE && stc_trials_n < TRIAL_SET_MAX; i++) {
+            CARDStat stat;
+            if (CARDGetStatus(slot, i, &stat) != CARD_RESULT_READY)
+                continue;
+            if (strncmp(os_info->company, (char *)stat.company, sizeof(os_info->company)) != 0
+                    || strncmp(os_info->gameName, (char *)stat.gameName, sizeof(os_info->gameName)) != 0
+                    || strncmp("TMREC", stat.fileName, 5) != 0)
+                continue;
+            ExportHeader *header = Trials_ReadHeader(slot, stat.fileName, buffer);
+            if (header == NULL || strncmp(header->metadata.filename, "ML ", 3) != 0)
+                continue;
+            TrialEntry *t = &stc_trials[stc_trials_n++];
+            t->file_no = i;
+            t->hmn = header->metadata.hmn;
+            t->cpu = header->metadata.cpu;
+            t->stage = header->metadata.stage_external;
+            memcpy(t->name, header->metadata.filename, sizeof(t->name));
+            t->name[sizeof(t->name) - 1] = 0;
+        }
+        HSD_Free(buffer);
+    }
+    CARDUnmount(slot);
+    stc_memcard_work->is_done = 0;
+
+    // sort by name (insertion sort, a few dozen at most)
+    for (int a = 1; a < stc_trials_n; a++) {
+        TrialEntry t = stc_trials[a];
+        int b = a - 1;
+        while (b >= 0 && Trials_NameCmp(stc_trials[b].name, t.name) > 0) {
+            stc_trials[b + 1] = stc_trials[b];
+            b--;
+        }
+        stc_trials[b + 1] = t;
+    }
+    Trials_OnMemcardLoad(stc_trial_slot, stc_trial_file);
+}
+
+// set the recordings up for the current mode and start the moment
+static void Trials_Begin(void)
+{
+    // the punish zekku sent with this Trial, if it sent one
+    const char *punish = NULL;
+    const void *steps = NULL;
+    int n = event_vars->Practice_Punish(stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : NULL,
+                                        &punish, &steps);
+    stc_trial_punish = n >= 0 ? punish : NULL;
+    stc_trial_steps_n = n > TRIAL_STEPS ? TRIAL_STEPS : (n > 0 ? n : 0);
+    if (stc_trial_steps_n > 0)
+        memcpy(stc_trial_steps, steps, stc_trial_steps_n * sizeof(TrialStep));
+
+    // the chance of each CPU slot zekku sent with this Trial, if it sent them:
+    // Try It's attempts use them once the demo has played
+    stc_trial_weighted = stc_trial_mode == TRIAL_TRY && event_vars->Practice_SlotChances(
+        stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : NULL, stc_trial_chance);
+    Trials_EvenChances();
+
+    // what zekku says the Trial is (version 6), if it says
+    // (its row in the request's table, from 1: what each attempt's run record
+    // says it was, so a set's records tell their Trials apart)
+    stc_trial_goal_row = event_vars->Practice_TrialGoal == NULL ? 0 : event_vars->Practice_TrialGoal(
+        stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : NULL, &stc_trial_goal);
+    stc_trial_has_goal = stc_trial_goal_row > 0;
+    if (!stc_trial_has_goal)
+        memset(&stc_trial_goal, 0, sizeof(stc_trial_goal));
+
+    stc_trial_target_n = -1;
+    // the checklist known before any demo: zekku's steps (a missed reversal's
+    // punish) or a goal of version 6. Only a version 5 Trial learns it from
+    // the demo's loop.
+    if (stc_trial_steps_n > 0) {
+        int need = 0;
+        for (int i = 0; i < stc_trial_steps_n; i++)
+            need += stc_trial_steps[i].check != TRIAL_CHECK_WATCH;
+        stc_trial_target_n = need;
+    } else if (stc_trial_has_goal && stc_trial_goal.goal != TRIAL_GOAL_DEMO) {
+        stc_trial_target_n = Trials_Judged() ? 1 : 0;   // (one goal; free play none)
+    }
+    stc_trial_learning = stc_trial_mode == TRIAL_TRY && stc_trial_target_n < 0;
+    Trials_WatchEnd();
+    int hmn_playback = stc_trial_mode == TRIAL_DEMO || stc_trial_learning;
+    LabOptions_Record[OPTREC_HMNMODE].val = hmn_playback ? RECMODE_HMN_PLAYBACK : RECMODE_HMN_OFF;
+    LabOptions_Record[OPTREC_CPUMODE].val = RECMODE_CPU_PLAYBACK;
+    LabOptions_Record[OPTREC_HMNSLOT].val = 1;
+    LabOptions_Record[OPTREC_CPUSLOT].val = 1;
+    stc_trial_cpu_slot_val = 1;
+    stc_trial_attempting = false;
+    // straight to Ready: the slot chances are the attempts' from the start
+    stc_trial_ready = stc_trial_mode == TRIAL_TRY && !stc_trial_learning;
+    if (stc_trial_ready && Trials_Weighted())
+        Trials_UseChances();
+    Record_ChangeMode_Common();
+    // loop the moment: restore once the recording(s) playing run out
+    LabOptions_Record[OPTREC_LOOP].val = 0;
+    LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_PLAYBACK_END;
+    // a new start: what played before (the last Trial, Watch Demo before Try
+    // It) is no loop of this one's demo. Without this the restore below took
+    // the frames already played for a demo that ran through - Try It skipped
+    // its demo and took the moves of the loop before as its checklist.
+    stc_trial_frames = 0;
+    stc_trial_cut = false;
+    Lab_SeedsFor(stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : NULL);
+    Lab_HeldFor(stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : NULL);
+    Record_LoadSavestate(rec_state);
+    Trials_HUDShow(true);
+    Trials_HUDBuild();
+    // the practice results count attempts per trial, by the recording's name -
+    // the name zekku gave it, so it knows which moment it was
+    event_vars->Practice_Row(stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : "Trial");
+}
+
+static void Trials_Go(int delta)
+{
+    if (stc_trials_n < 0)
+        Trials_Scan();
+    if (stc_trials_n <= 0 || stc_trials_cur < 0) {
+        event_vars->Message_Display(OSD_Miscellaneous, 0, MSGCOLOR_RED,
+                                    "No zekku moments on the card");
+        return;
+    }
+    int next = stc_trials_cur + delta;
+    if (next < 0 || next >= stc_trials_n) {
+        event_vars->Message_Display(OSD_Miscellaneous, 0, MSGCOLOR_WHITE,
+                                    next < 0 ? "First moment" : "Last moment");
+        return;
+    }
+    TrialEntry *cur = &stc_trials[stc_trials_cur];
+    TrialEntry *t = &stc_trials[next];
+    if (t->hmn == cur->hmn && t->cpu == cur->cpu && t->stage == cur->stage) {
+        Record_MemcardLoad(stc_trial_slot, t->file_no);   // same fighters and stage: in place
+        Trials_Begin();
+        return;
+    }
+    // other fighters or stage: back through the import screen, which imports it
+    *onload_fileno = t->file_no;
+    *onload_slot = stc_trial_slot | TRIAL_ONLOAD_AUTOSTART
+        | (stc_trial_mode << TRIAL_ONLOAD_MODE_SHIFT)
+        | (LabOptions_Trials[OPTTRIAL_ONSUCCESS].val == TRIAL_SUCCESS_NEXT ? TRIAL_ONLOAD_GONEXT : 0)
+        | (Trials_KeepOn() ? TRIAL_ONLOAD_KEEPGOING : 0)
+        | (Trials_ScoredOn() ? 0 : TRIAL_ONLOAD_PRACTICE);
+    Lab_Exit(0);
+}
+
+// the menu's Moment row moved left or right: that moment of the set (a row
+// that didn't move it - the end of the set - is put back as it was by
+// Lab_UpdateOptionAvailability)
+void Trials_ChangeMoment(GOBJ *menu_gobj, int value)
+{
+    if (stc_trials_cur >= 0 && value - 1 != stc_trials_cur)
+        Trials_Go(value - 1 - stc_trials_cur);
+}
+
+// G/I: your side plays its recording, nothing taking it over - the lead-in,
+// and Ready before it. Set before the moment starts over and kept through
+// Ready: the frame the savestate's load runs reads your fighter's controller,
+// and your own one there (the stick at rest) instead of the recording's made
+// the first frame of the lead-in a fresh stick press - a shield held with the
+// stick down became a spot dodge, the real game's hit never came, and every
+// attempt after the first was "No result - the hit missed"
+static void Trials_LeadArm(void)
+{
+    if (stc_trial_lead_takeover < 0)
+        stc_trial_lead_takeover = LabOptions_Record[OPTREC_TAKEOVER].val;
+    LabOptions_Record[OPTREC_TAKEOVER].val = TAKEOVER_NONE;
+    LabOptions_Record[OPTREC_HMNMODE].val = RECMODE_HMN_PLAYBACK;
+    LabOptions_Record[OPTREC_HMNSLOT].val = 1;
+    stc_playback_cancelled_hmn = false;
+    Record_ChangeMode_Common();
+}
+
+// an attempt of yours from Ready: the Trial judges its end itself (the
+// result stays up before the moment starts over), so no auto restore
+static void Trials_AttemptStart(void)
+{
+    stc_trial_ready = false;
+    stc_trial_attempting = true;
+    stc_trial_scored = Trials_ScoredOn();       // K: as the option is now, to its end
+    LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_NONE;
+    // (a hit is a percent rise from the attempt's own frames: never from the
+    // percents before the moment's savestate was first loaded)
+    stc_trial_hmn_pct = stc_trial_cpu_pct = -1;
+    stc_trial_pct_t = -1;
+    stc_trial_cpu_shift = 0;
+    stc_trial_lead_cpu_met = stc_trial_lead_hmn_met = 0;
+    stc_trial_lead_hit_t = -1;
+    stc_trial_judging = false;
+    // G: a lead-in plays your own real game, nothing taking it over, until
+    // the opening hit (Trials_Think hands the controller over)
+    stc_trial_handed = false;
+    if (Trials_Lead() > 0)
+        Trials_LeadArm();
+    Trials_HUDBuild();
+}
+
+// G: a lead-in's playback over (the attempt ended): the attempts' own back
+static void Trials_LeadEnd(void)
+{
+    if (stc_trial_lead_takeover < 0)
+        return;
+    LabOptions_Record[OPTREC_TAKEOVER].val = stc_trial_lead_takeover;
+    stc_trial_lead_takeover = -1;
+    if (stc_trial_watching == TRIAL_WATCH_NONE) {
+        LabOptions_Record[OPTREC_HMNMODE].val = RECMODE_HMN_OFF;
+        LabOptions_Record[OPTREC_HMNSLOT].val = 1;
+        Record_ChangeMode_Common();
+    }
+}
+
+// a move: any stick, button or trigger (the D-pad and Start are not one)
+static int Trials_PadMoved(HSD_Pad *pad)
+{
+    int buttons = PAD_TRIGGER_Z | PAD_TRIGGER_L | PAD_TRIGGER_R
+        | PAD_BUTTON_A | PAD_BUTTON_B | PAD_BUTTON_X | PAD_BUTTON_Y;
+    return (pad->held & buttons) != 0
+        || fabs(pad->fstickX) >= STICK_DEADZONE || fabs(pad->fstickY) >= STICK_DEADZONE
+        || fabs(pad->fsubstickX) >= STICK_DEADZONE || fabs(pad->fsubstickY) >= STICK_DEADZONE
+        || pad->triggerLeft >= ANALOG_TRIGGER_THRESHOLD
+        || pad->triggerRight >= ANALOG_TRIGGER_THRESHOLD;
+}
+
+// L: every frame, paused or not (Update_CheckPause): with the menu up what
+// is pressed is the menu's, so taking over Watch your game needs the
+// controller at rest again after it (B closing the menu is no takeover)
+void Trials_WatchMenu(void)
+{
+    if (Pause_CheckStatus(1) == 2)
+        stc_trial_watch_rest = false;
+}
+
+// Ready, from the Lab's pause check (Update_CheckPause), which runs every
+// frame paused or not: whether to change the pause (1) or not (0), or -1 when
+// Trials has nothing to say. Ready holds the game paused on the moment's first
+// frame, as Recording's Start Paused does; a move starts the attempt, D-Down
+// and D-Up start a watch. D-Left/Right are the Lab's own here too (Load State
+// and Save State, Savestates_Update): Load State at Ready loads the moment's
+// start - or the state the player saved - and it is Ready there.
+int Trials_PauseCheck(int paused, HSD_Pad *pad)
+{
+    if (stc_trial_mode != TRIAL_TRY || !stc_trial_ready || Pause_CheckStatus(1) == 2)
+        return -1;
+    int input = Trials_PadMoved(pad);
+    if (!paused) {
+        // the moment has just started over: hold it, unless you're already
+        // moving - from the state as loaded either way (Record_ReloadHeld)
+        Record_ReloadHeld();
+        if (input) {
+            Trials_AttemptStart();
+            return 0;
+        }
+        return 1;
+    }
+    stc_reload_due = false;                 // (held since the load: no frame played from it)
+    if (pad->down & HSD_BUTTON_DPAD_DOWN) {
+        stc_trial_ddown_taken = true;       // (not also the player's Frame Advance)
+        Trials_WatchStart(TRIAL_WATCH_REAL);
+        Trials_HUDBuild();
+        return 1;
+    }
+    if ((pad->down & HSD_BUTTON_DPAD_UP) && Trials_HasLine()) {
+        Trials_WatchStart(TRIAL_WATCH_PHILLIP);
+        Trials_HUDBuild();
+        return 1;
+    }
+    if (input) {
+        Trials_AttemptStart();
+        return 1;
+    }
+    return 0;
+}
+
+// L: a frame of Watch your game - the controller at rest, then a move, and
+// your side is yours from this frame (Record's takeover path, as G's
+// handover); the CPU carries on with the opponent's real inputs
+static void Trials_WatchTakeover(void)
+{
+    // (the menu up: its presses are the menu's, Trials_WatchMenu)
+    if (Pause_CheckStatus(1) == 2)
+        return;
+    HSD_Pad *hp = PadGetMaster(stc_hmn_controller);
+    // at rest and a move with a gap between (trial_takeover.inc's numbers)
+    TakeoverPad pad = {
+        .buttons = hp->held & (HSD_BUTTON_A | HSD_BUTTON_B | HSD_BUTTON_X | HSD_BUTTON_Y
+                               | HSD_TRIGGER_Z | HSD_TRIGGER_L | HSD_TRIGGER_R),
+        .sx = hp->fstickX, .sy = hp->fstickY, .cx = hp->fsubstickX, .cy = hp->fsubstickY,
+        .tl = hp->triggerLeft, .tr = hp->triggerRight,
+    };
+    // (Frame Advance on: its advance and back buttons step the watch - to
+    // the frame you want to take over on - and are no move)
+    if (LabOptions_General[OPTGEN_FRAME].val) {
+        int step = LabValues_FrameAdvButtonMask[LabOptions_Controls[OPTCTRL_FRAME_ADVANCE].val]
+            | LabValues_FrameDecButtonMask[LabOptions_Controls[OPTCTRL_FRAME_DECREMENT].val];
+        pad.buttons &= ~step;
+        if (step & HSD_TRIGGER_L)
+            pad.tl = 0;
+        if (step & HSD_TRIGGER_R)
+            pad.tr = 0;
+    }
+    if (!Takeover_Step(&stc_trial_watch_rest, &pad)
+            || Record_GetCurrFrame() >= Trials_EndFrame())
+        return;
+    stc_trial_watching = TRIAL_WATCH_NONE;
+    stc_trial_taken = true;
+    stc_trial_attempting = true;
+    stc_trial_handed = true;
+    stc_playback_cancelled_hmn = true;
+    // runs to its end frame as an attempt does, not to the recordings' end
+    LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_NONE;
+    // D and H from here: the real game's hits the watch played are had, the
+    // CPU's recording on the real game's frames until a hit of yours moves it
+    stc_trial_cpu_met = stc_trial_lead_cpu_met;
+    stc_trial_hmn_met = stc_trial_lead_hmn_met;
+    stc_trial_cpu_shift = 0;
+    stc_trial_departed = false;
+    Trials_HUDBuild();
+}
+
+// a trial carried over from the import screen: Trials back on as it was
+void Trials_Resume(int onload_bits)
+{
+    int mode = (onload_bits >> TRIAL_ONLOAD_MODE_SHIFT) & 3;
+    LabOptions_Trials[OPTTRIAL_ONSUCCESS].val =
+        (onload_bits & TRIAL_ONLOAD_GONEXT) ? TRIAL_SUCCESS_NEXT : TRIAL_SUCCESS_REPEAT;
+    LabOptions_Trials[OPTTRIAL_AFTER].val =
+        (onload_bits & TRIAL_ONLOAD_KEEPGOING) ? TRIAL_AFTER_KEEP : TRIAL_AFTER_RESET;
+    LabOptions_Trials[OPTTRIAL_ATTEMPTS].val =
+        (onload_bits & TRIAL_ONLOAD_PRACTICE) ? TRIAL_ATTEMPTS_PRACTICE : TRIAL_ATTEMPTS_SCORED;
+    if (mode == TRIAL_OFF || mode >= TRIAL_MODE_COUNT)
+        return;
+    LabOptions_Trials[OPTTRIAL_MODE].val = mode;
+    stc_trial_mode = mode;
+    Trials_Scan();
+    Trials_Begin();
+}
+
+void Trials_OnRestore(void)
+{
+    // a demo loop that ran through is the checklist. (Record_Restart has already
+    // reset the game timer by now, so count the frames ourselves.)
+    int ran = stc_trial_frames > 30;
+    // an attempt of yours that ended without the clear (a clear has counted itself)
+    // (one cut off before its result: Restart, the other Trials)
+    // (L: a watch taken over is not an attempt: never counted)
+    if (stc_trial_mode == TRIAL_TRY && !stc_trial_learning && stc_trial_target_n > 0 && ran
+            && stc_trial_attempting && stc_trial_result == TRIAL_RESULT_NONE && !stc_trial_taken) {
+        if (stc_trial_scored)
+            Trials_Attempt(false);
+        else
+            Trials_Unscored();
+    }
+    stc_trial_result = TRIAL_RESULT_NONE;
+    stc_trial_result_timer = 0;
+    stc_trial_keep = false;
+    stc_trial_keep_dead = 0;
+    stc_trial_hits = 0;
+    stc_trial_reset = 0;
+    stc_trial_own = false;
+    stc_trial_di = 0;
+    stc_trial_hmn_lasthit = -1;
+    stc_trial_departed = false;
+    stc_trial_cpu_met = stc_trial_hmn_met = 0;
+    stc_trial_hmn_pct = stc_trial_cpu_pct = -1;
+    stc_trial_pct_t = -1;
+    stc_trial_cpu_shift = 0;
+    stc_trial_p0 = -1;
+    stc_trial_hreset = 0;
+    stc_trial_hit_taken = false;
+    stc_trial_handed = false;
+    stc_trial_lead_cpu_met = stc_trial_lead_hmn_met = 0;
+    stc_trial_lead_hit_t = -1;
+    stc_trial_judging = false;
+    Trials_LeadEnd();
+    // the demo's loop counts only when it played through by itself
+    ran = ran && !stc_trial_cut;
+    if ((stc_trial_mode == TRIAL_DEMO || stc_trial_learning) && ran) {
+        if (stc_trial_steps_n > 0) {
+            // zekku's steps are the checklist: every one to be told from the game
+            int need = 0;
+            for (int i = 0; i < stc_trial_steps_n; i++)
+                need += stc_trial_steps[i].check != TRIAL_CHECK_WATCH;
+            stc_trial_target_n = need;
+        } else {
+            memcpy(stc_trial_target, stc_trial_seq, sizeof(stc_trial_target));
+            stc_trial_target_n = stc_trial_seq_n;
+        }
+    }
+    // Try It: the demo has played once, now it's yours
+    if (stc_trial_learning && ran) {
+        stc_trial_learning = false;
+        LabOptions_Record[OPTREC_HMNMODE].val = RECMODE_HMN_OFF;
+        // zekku's chances: the CPU's slot is picked for each attempt from now
+        // (Record_LoadSavestate rerolls right after this)
+        if (Trials_Weighted())
+            Trials_UseChances();
+        Record_ChangeMode_Common();
+    }
+    // E: the real game cleared, Phillip's options from the next attempt on
+    if (stc_trial_mode == TRIAL_TRY && !stc_trial_learning && Trials_Weighted()
+            && !stc_trial_chances_set) {
+        Trials_UseChances();
+        Record_ChangeMode_Common();
+    }
+    // every start of Try It's moment after that is Ready: a watch over, an
+    // attempt over, a Restart
+    if (stc_trial_mode == TRIAL_TRY && !stc_trial_learning) {
+        Trials_WatchEnd();
+        stc_trial_ready = true;
+        stc_trial_attempting = false;
+        // a watch from Ready ends where its recordings do
+        LabOptions_Record[OPTREC_AUTORESTORE].val = AUTORESTORE_PLAYBACK_END;
+        // I: Ready before a lead-in plays your recording already
+        if (Trials_Lead() > 0)
+            Trials_LeadArm();
+    } else {
+        stc_trial_ready = false;
+    }
+    stc_trial_frames = 0;
+    stc_trial_cut = false;
+    stc_trial_inherit = -2;
+    stc_trial_seq_n = 0;
+    stc_trial_progress = 0;
+    stc_trial_cleared = false;
+    stc_trial_clear_timer = 0;
+    stc_trial_lasthit = -1;
+    stc_trial_grabbed = false;
+    stc_trial_killed = false;
+    stc_trial_step_pos = 0;
+    stc_trial_demo_pos = 0;
+    for (int i = 0; i < TRIAL_HIST; i++) {
+        stc_trial_hist[i] = 0xFFFF;
+        stc_trial_hist_frames[i] = 0;
+    }
+    stc_trial_anim_frame = 0;
+    stc_trial_fastfall = false;
+    Trials_HUDBuild();
+}
+
+static int Trials_Shield(int state)
+{
+    return ASID_GUARDON <= state && state <= ASID_GUARDREFLECT;
+}
+
+// What the human did on this frame, for zekku's steps
+typedef struct TrialEvents
+{
+    int jump, wavedash, waveland, dash, run, lcancel, fastfall, shielddrop, platdrop,
+        doublejump, shield, hit;
+    int jump_flags, wavedash_flags, dash_flags, hit_flags;
+    int state;          // an action state started on this frame; -1 none
+    int hit_move;       // the landed hit's move (Trials_MoveClass)
+} TrialEvents;
+
+// the human's state history (stc_trial_hist, newest first): 1 when the state
+// has just changed, or begun again (again: its frame counter went back down,
+// Slippi's new action)
+static int Trials_History(int state, int again)
+{
+    return Trials_HistoryPush(stc_trial_hist, stc_trial_hist_frames, state, again);
+}
+
+// What the state that just started finishes. The same rules as zekku's
+// stats (execution.py): a special landing is a wavedash or a waveland as
+// trial_landing.inc says.
+static void Trials_Transition(FighterData *hmn_data, TrialEvents *e)
+{
+    const u16 *h = stc_trial_hist;
+    int s = h[0];
+    e->state = s;
+    if (s == ASID_KNEEBEND) {
+        e->jump = true;
+        e->jump_flags = Trials_Shield(h[1]) ? TRIAL_STEP_OOS : 0;
+    }
+    int before = -1;
+    int landing = Trials_Landing(h, stc_trial_hist_frames, hmn_data->phys.pos.Y,
+                                 stc_trial_knee_y, &before);
+    if (landing == TRIAL_LANDING_WAVEDASH) {
+        e->wavedash = true;
+        e->wavedash_flags = Trials_Shield(before) ? TRIAL_STEP_OOS : 0;
+    } else if (landing == TRIAL_LANDING_WAVELAND) {
+        e->waveland = true;
+    }
+    if (s == ASID_DASH) {
+        e->dash = true;
+        if (h[1] == ASID_TURN && stc_trial_hist_frames[1] == 0 && h[2] == ASID_DASH)
+            e->dash_flags = TRIAL_STEP_BACK;
+    }
+    if (s == ASID_RUN)
+        e->run = true;
+    if (s == ASID_JUMPAERIALF || s == ASID_JUMPAERIALB
+            || (hmn_data->kind == FTKIND_KIRBY && 341 <= s && s <= TRIAL_KIRBY_JUMPS_LAST)
+            || (hmn_data->kind == FTKIND_JIGGLYPUFF && 341 <= s && s <= TRIAL_PUFF_JUMPS_LAST))
+        e->doublejump = true;
+    if (s == ASID_PASS) {
+        if (Trials_Shield(h[1]))
+            e->shielddrop = true;
+        else
+            e->platdrop = true;
+    }
+    // the game L-cancels a landing with L, R or Z pressed in the 7 frames before it
+    if (ASID_LANDINGAIRN <= s && s <= ASID_LANDINGAIRLW
+            && hmn_data->input.timer_trigger_any_ignore_hitlag < TRIAL_LCANCEL)
+        e->lcancel = true;
+}
+
+// A hit's move started out of shield (straight, or out of jumpsquat) or out
+// of jumpsquat: the states before the first of the move's own
+static int Trials_HitFlags(int move)
+{
+    const u16 *h = stc_trial_hist;
+    int k = 0;
+    while (k < TRIAL_HIST && Trials_MoveClass(h[k]) != move)
+        k++;
+    while (k + 1 < TRIAL_HIST && Trials_MoveClass(h[k + 1]) == move)
+        k++;
+    if (k + 1 >= TRIAL_HIST)
+        return 0;
+    int flags = 0, before = h[k + 1];
+    if (before == ASID_KNEEBEND) {
+        flags |= TRIAL_STEP_JC;
+        before = k + 2 < TRIAL_HIST ? h[k + 2] : 0xFFFF;
+    }
+    if (Trials_Shield(before))
+        flags |= TRIAL_STEP_OOS;
+    return flags;
+}
+
+// does what happened on this frame do step s? (its flags asked for, at least)
+static int Trials_StepDone(const TrialStep *s, const TrialEvents *e)
+{
+    int want = s->flags;
+    switch (s->check)
+    {
+    case TRIAL_CHECK_HIT:
+        return e->hit && e->hit_move == Trials_MoveClass(s->arg) && (e->hit_flags & want) == want;
+    case TRIAL_CHECK_SHIELD: return e->shield;
+    case TRIAL_CHECK_JUMP: return e->jump && (e->jump_flags & want) == want;
+    case TRIAL_CHECK_WAVEDASH: return e->wavedash && (e->wavedash_flags & want) == want;
+    case TRIAL_CHECK_WAVELAND: return e->waveland;
+    case TRIAL_CHECK_DASH: return e->dash && (e->dash_flags & want) == want;
+    case TRIAL_CHECK_RUN: return e->run;
+    case TRIAL_CHECK_LCANCEL: return e->lcancel;
+    case TRIAL_CHECK_FASTFALL: return e->fastfall;
+    case TRIAL_CHECK_SHIELDDROP: return e->shielddrop;
+    case TRIAL_CHECK_PLATDROP: return e->platdrop;
+    case TRIAL_CHECK_DOUBLEJUMP: return e->doublejump;
+    case TRIAL_CHECK_STATE: return e->state >= 0 && e->state == s->arg;
+    }
+    return false;       // TRIAL_CHECK_WATCH: never
+}
+
+// the next step to be told from the game, from `at` on (the ones to watch are skipped)
+static int Trials_NextStep(int at)
+{
+    while (at < stc_trial_steps_n && stc_trial_steps[at].check == TRIAL_CHECK_WATCH)
+        at++;
+    return at;
+}
+
+// the next thing on the checklist is in: tick it, and clear on the last one
+static void Trials_Tick(void)
+{
+    stc_trial_progress++;
+    if (stc_trial_progress == stc_trial_target_n)
+        Trials_Result(true, stc_trial_steps_n > 0 ? "GREAT! Punished" : "GREAT! All moves landed");
+    Trials_HUDBuild();
+}
+
+// zekku's steps on this frame: the demo's run through them (Watch Demo,
+// Try It's first loop), or yours (Try It) - in order, one a frame, whatever
+// else happens in between
+static void Trials_Steps(FighterData *hmn_data, int changed, int landed, int move)
+{
+    TrialEvents e;
+    memset(&e, 0, sizeof(e));
+    e.state = -1;
+    if (changed)
+        Trials_Transition(hmn_data, &e);
+    int ff = hmn_data->flags.is_fastfall;
+    e.fastfall = ff && !stc_trial_fastfall;
+    stc_trial_fastfall = ff;
+    e.shield = Trials_Shield(hmn_data->state_id);
+    if (landed) {
+        e.hit = true;
+        e.hit_move = move;
+        e.hit_flags = Trials_HitFlags(move);
+    }
+    if (stc_trial_learning || stc_trial_target_n < 0 || stc_trial_mode == TRIAL_DEMO
+            || stc_trial_watching != TRIAL_WATCH_NONE) {
+        int at = Trials_NextStep(stc_trial_demo_pos);
+        if (at < stc_trial_steps_n && Trials_StepDone(&stc_trial_steps[at], &e)) {
+            stc_trial_demo_pos = at + 1;
+            Trials_HUDBuild();
+        }
+        return;
+    }
+    if (stc_trial_mode != TRIAL_TRY || stc_trial_target_n <= 0 || !stc_trial_attempting)
+        return;
+    int at = Trials_NextStep(stc_trial_step_pos);
+    if (at < stc_trial_steps_n && Trials_StepDone(&stc_trial_steps[at], &e)) {
+        stc_trial_step_pos = at + 1;
+        Trials_Tick();
+    }
+}
+
+// the moment again from its start (Ready): after a result, or while playing
+// on after one (D-Down, a death)
+static void Trials_Again(void)
+{
+    // I: your side on its recording from the load on (Trials_LeadArm)
+    if (Trials_Lead() > 0) {
+        Trials_LeadArm();
+        ((FighterData *)Fighter_GetGObj(0)->userdata)->pad_index = stc_null_controller;
+    }
+    Record_LoadSavestate(rec_state);
+}
+
+static int Trials_Dead(FighterData *d)
+{
+    return ASID_DEADDOWN <= d->state_id && d->state_id <= ASID_DEADUPFALLHITCAMERAICE;
+}
+
+// J: a frame of playing on after the result. Nothing is judged; the result's
+// big line stays its half second (the panel keeps it); D-Down starts the
+// moment over, and so does a death of either fighter, half a second after it
+// (the stock is the end of the moment: the Lab would bring them back on its
+// platform, which is no part of it)
+static void Trials_KeptThink(FighterData *hmn_data, FighterData *cpu_data)
+{
+    if (stc_trial_result != TRIAL_RESULT_NONE && stc_trial_result_timer < TRIAL_RESULT_WAIT)
+        stc_trial_result_timer++;
+    if (Pause_CheckStatus(1) != 2) {
+        for (int port = 0; port < 4; port++) {
+            HSD_Pad *pad = PadGetMaster(port);
+            if (pad != NULL && (pad->down & HSD_BUTTON_DPAD_DOWN)) {
+                stc_trial_ddown_taken = true;
+                Trials_Again();
+                return;
+            }
+        }
+    }
+    if (stc_trial_keep_dead > 0 || Trials_Dead(hmn_data) || Trials_Dead(cpu_data)) {
+        if (++stc_trial_keep_dead >= TRIAL_RESULT_WAIT)
+            Trials_Again();
+    }
+}
+
+// After the Result changed in the menu: Reset while playing on starts the
+// moment over now
+void Trials_ChangeAfter(GOBJ *menu_gobj, int value)
+{
+    if (value == TRIAL_AFTER_RESET && Trials_Kept())
+        Trials_Again();
+}
+
+// K: Attempts changed in the menu: the panel says it at once; an attempt
+// under way stays as it started
+void Trials_ChangeAttempts(GOBJ *menu_gobj, int value)
+{
+    if (stc_trial_mode != TRIAL_OFF)
+        Trials_HUDBuild();
+}
+
+void Trials_Think(GOBJ *hmn, GOBJ *cpu)
+{
+    if (stc_trial_mode == TRIAL_OFF)
+        return;
+    FighterData *hmn_data = hmn->userdata;
+    FighterData *cpu_data = cpu->userdata;
+    stc_trial_frames++;
+
+    // (D-pad left/right are the Lab's Load / Save State, Savestates_Update;
+    // the other moments of a set are in the menu)
+
+    // J: After the Result: Keep Going - playing on from the result (a clear
+    // moves on to the next moment from the menu, not by itself)
+    if (stc_trial_keep) {
+        Trials_KeptThink(hmn_data, cpu_data);
+        return;
+    }
+
+    // the result up: half a second to see it, then Ready again - or the next
+    // Trial, once this one is cleared (On Success: Next Trial)
+    if (stc_trial_result != TRIAL_RESULT_NONE) {
+        if (++stc_trial_result_timer == TRIAL_RESULT_WAIT) {
+            if (stc_trial_result == TRIAL_RESULT_GREAT && Trials_Done()
+                    && LabOptions_Trials[OPTTRIAL_ONSUCCESS].val == TRIAL_SUCCESS_NEXT
+                    && stc_trials_cur >= 0 && stc_trials_cur + 1 < stc_trials_n)
+                Trials_Go(1);
+            else if (Trials_KeepOn() && stc_trial_attempting) {
+                // (Keep Going picked in the menu while the result was up)
+                Trials_KeepStart();
+                Trials_HUDBuild();
+            } else {
+                Trials_Again();
+            }
+        }
+        return;
+    }
+
+    // Ready: frozen at the start until you move (Trials_PauseCheck)
+    if (stc_trial_ready)
+        return;
+
+    // L: Watch your game, taken over by a move once the controller has rested
+    if (stc_trial_mode == TRIAL_TRY && stc_trial_watching == TRIAL_WATCH_REAL)
+        Trials_WatchTakeover();
+
+    // an attempt that has run its time: a miss, said as what it got to - or,
+    // with nothing to judge, just Ready again
+    if (stc_trial_mode == TRIAL_TRY && stc_trial_attempting && !stc_trial_learning
+            && Record_GetCurrFrame() >= Trials_EndFrame()) {
+        Trials_TimeUp(hmn_data);
+        return;
+    }
+
+    // G: the lead-in over, the controller is yours (Record's takeover path)
+    if (stc_trial_mode == TRIAL_TRY && stc_trial_attempting && !stc_trial_handed
+            && stc_trial_watching == TRIAL_WATCH_NONE && Record_GetCurrFrame() >= Trials_Lead()) {
+        stc_trial_handed = true;
+        if (Trials_Lead() > 0) {
+            stc_playback_cancelled_hmn = true;
+            // I: the move you are in at the handover is the real game's (its
+            // hits are not yours), as the move a moment starts in always was
+            stc_trial_inherit = -2;
+            Trials_HUDBuild();
+        }
+    }
+
+    // the kill ends the list: what the demo did after it is not this trial
+    int cpu_state = cpu_data->state_id;
+    if (ASID_DEADDOWN <= cpu_state && cpu_state <= ASID_DEADUPFALLHITCAMERAICE)
+        stc_trial_killed = true;
+
+    // the human's states, for zekku's steps
+    int state = hmn_data->state_id;
+    float anim = hmn_data->state.frame;
+    int again = state == stc_trial_hist[0] && anim < stc_trial_anim_frame;
+    stc_trial_anim_frame = anim;
+    if (state == ASID_KNEEBEND)
+        stc_trial_knee_y = hmn_data->phys.pos.Y;
+    int changed = Trials_History(state, again);
+    // the move the moment started in: over once the human's action changes
+    // (or starts over)
+    if (stc_trial_inherit == -2)
+        stc_trial_inherit = state;
+    else if (stc_trial_inherit >= 0 && (state != stc_trial_inherit || again))
+        stc_trial_inherit = -1;
+    int inherited = stc_trial_inherit >= 0;
+
+    // a demo whose human was taken over is the player's, not the demo
+    if ((stc_trial_mode == TRIAL_DEMO || stc_trial_learning) && stc_playback_cancelled_hmn
+            && !Record_PastLastInput(0))
+        stc_trial_cut = true;
+
+    // the same test as the CPU counter options: a new attack instance put the
+    // CPU in hitlag, or the CPU has just been grabbed. A hit on the CPU's
+    // shield is no hit: it lands nothing (zekku's steps are hits that did
+    // damage, trial_steps.py)
+    int landed = false;
+    if (IsHitlagVictim(cpu) && cpu_data->dmg.atk_instance_hurtby != stc_trial_lasthit) {
+        stc_trial_lasthit = cpu_data->dmg.atk_instance_hurtby;
+        landed = cpu_data->state_id != ASID_GUARDSETOFF;
+    }
+    int grabbed = CPU_IsGrabbed(cpu, hmn);
+    if (grabbed && !stc_trial_grabbed)
+        landed = true;
+    stc_trial_grabbed = grabbed;
+    int hit_any = landed;
+    if (stc_trial_mode == TRIAL_TRY)
+        Trials_Departure(hmn, hmn_data, cpu, cpu_data);
+    // I: a hit on the CPU in the lead-in (its frame: the opening hit of a
+    // punish of yours may land a frame or two before the handover)
+    if (hit_any && !stc_trial_handed)
+        stc_trial_lead_hit_t = Record_GetCurrFrame();
+    // L: a watch taken over is free play: nothing judged, ticked or counted
+    if (stc_trial_taken)
+        return;
+    // what the move the moment started in lands is the real game's
+    if (inherited)
+        landed = false;
+    int move = landed ? Trials_MoveClass(hmn_data->state_id) : -1;
+
+    // a B goal: judged on what happens, every frame of an attempt
+    if (Trials_Judged()) {
+        // (I: from the handover - the lead-in is your real game's)
+        if (stc_trial_mode == TRIAL_TRY && stc_trial_attempting
+                && stc_trial_watching == TRIAL_WATCH_NONE && stc_trial_handed) {
+            // the opening hit of a punish of yours, landed just before the
+            // handover, is its first hit, as when the moment starts on it
+            if (!stc_trial_judging && Trials_Lead() > 0 && !hit_any && stc_trial_lead_hit_t >= 0
+                    && stc_trial_lead_hit_t >= Trials_Lead() - TRIAL_HIT_SLACK)
+                hit_any = true;
+            stc_trial_judging = true;
+            Trials_Judge(hmn_data, hmn, cpu_data, hit_any, landed);
+        }
+        return;
+    }
+
+    // a Trial zekku sent with its steps: those are the checklist
+    if (stc_trial_steps_n > 0) {
+        Trials_Steps(hmn_data, changed, landed && !stc_trial_killed, move);
+        return;
+    }
+    if (!landed)
+        return;
+
+    // the checklist is every hit the demo lands, up to the end of the
+    // recording or the kill, whichever comes first
+    if (stc_trial_seq_n < TRIAL_MAX && !stc_trial_killed)
+        stc_trial_seq[stc_trial_seq_n++] = move;
+    if (stc_trial_learning || stc_trial_target_n < 0 || stc_trial_mode == TRIAL_DEMO
+            || stc_trial_watching != TRIAL_WATCH_NONE)
+        Trials_HUDBuild();          // the demo's moves as they land
+
+    if (stc_trial_mode != TRIAL_TRY || stc_trial_learning || stc_trial_target_n <= 0
+            || stc_trial_watching != TRIAL_WATCH_NONE || !stc_trial_attempting)
+        return;
+    if (move != stc_trial_target[stc_trial_progress])
+        return;
+    Trials_Tick();
+}
+
+void Trials_ChangeMode(GOBJ *menu_gobj, int value)
+{
+    if (rec_state->is_exist != 1) {
+        event_vars->Message_Display(OSD_Miscellaneous, 0, MSGCOLOR_RED,
+                                    "Moments need a recording -\nimport one from zekku");
+        LabOptions_Trials[OPTTRIAL_MODE].val = TRIAL_OFF;
+        stc_trial_mode = TRIAL_OFF;
+        return;
+    }
+    stc_trial_mode = value;
+    if (value == TRIAL_OFF) {
+        Lab_SeedsFor(NULL);
+        Lab_HeldFor(NULL);
+        Trials_HUDShow(false);
+        // (a lead-in's Ready kept your side on its recording: the Lab's again)
+        Trials_LeadEnd();
+        // the Lab as a Trial leaves it: CPU slot 1, the slots' own chances
+        if (stc_trial_chances_set)
+            LabOptions_Record[OPTREC_CPUSLOT].val = 1;
+        Trials_EvenChances();
+        return;
+    }
+    if (stc_trials_n < 0)
+        Trials_Scan();
+    Trials_Begin();
+}
+
+void Trials_Restart(GOBJ *menu_gobj)
+{
+    if (rec_state->is_exist != 1)
+        return;
+    // a demo restarted part way is no loop of the demo: it plays again
+    if (stc_trial_mode == TRIAL_DEMO || stc_trial_learning)
+        stc_trial_cut = true;
+    Record_LoadSavestate(rec_state);
+}
+
+// D-pad Left, the Lab's Load State, while a moment is open (Savestates_Update
+// loads the player's state: the moment's start, which the card's load saved
+// there, until the player saves another with D-pad Right). As with Restart, a
+// demo loop cut short is no loop of the demo. Every load is then a new start of
+// the moment (Trials_OnRestore): Ready, frozen, in Try It; and an attempt runs
+// to the moment's end, where the moment starts over from its own start, as the
+// Lab's auto restore always goes back to the recording's savestate.
+void Trials_PlayerLoad(void)
+{
+    if (stc_trial_mode == TRIAL_DEMO || stc_trial_learning)
+        stc_trial_cut = true;
 }
 
 void Snap_CObjThink(GOBJ *gobj)
@@ -5890,6 +8711,7 @@ void Savestates_Update()
                 int dpad_l = LabOptions_Controls[OPTCTRL_DPAD_LEFT].val;
                 if (dpad_r == DPAD_R_SAVE_STATE) savestate_mask = HSD_BUTTON_DPAD_RIGHT;
                 if (dpad_l == DPAD_L_LOAD_STATE) loadstate_mask = HSD_BUTTON_DPAD_LEFT;
+                // (a moment from zekku too: the Ready card, an attempt, a watch)
             }
 
             // loop through all controller ports
@@ -5920,6 +8742,7 @@ void Savestates_Update()
                 if (pad->down & loadstate_mask)
                 {
                     // load state
+                    Trials_PlayerLoad();
                     Record_LoadSavestate(event_vars->savestate);
                     stc_playback_cancelled_hmn = false;
                     stc_playback_cancelled_cpu = false;
@@ -7376,8 +10199,11 @@ void Event_Init(GOBJ *gobj)
     // check to immediately load recording
     if (*onload_fileno != -1)
     {
-        Record_MemcardLoad(*onload_slot, *onload_fileno);
+        int onload_bits = *onload_slot;
+        Record_MemcardLoad(onload_bits & TRIAL_ONLOAD_SLOT, *onload_fileno);
         LabOptions_Record[OPTREC_SAVE_LOAD] = Record_Load;
+        if (onload_bits & TRIAL_ONLOAD_AUTOSTART)
+            Trials_Resume(onload_bits);
 
         // When we load rwing savestates, we don't want infinite shields by default. This would cause desyncs galore.
         LabOptions_CPU[OPTCPU_SHIELD].val = CPUINFSHIELD_OFF;
@@ -7395,11 +10221,27 @@ void Event_Init(GOBJ *gobj)
 // closing and reopening the menu.
 static void Lab_UpdateOptionAvailability(void)
 {
+    // Moments: the Moment row (the menu's last) only for a set of more than
+    // one, saying which it is ("2/5"); a single moment, or none, ends at Restart
+    EventMenu *moments = &LabMenu_Trials;
+    moments->option_num = stc_trials_n > 1 ? OPTTRIAL_COUNT : OPTTRIAL_MOMENT;
+    EventOption *row = &LabOptions_Trials[OPTTRIAL_MOMENT];
+    row->value_num = stc_trials_n > 1 ? stc_trials_n : 1;
+    row->val = stc_trials_cur >= 0 && stc_trials_cur < row->value_num ? stc_trials_cur + 1 : 1;
+    sprintf(stc_trial_moment_format, "%%d/%d", row->value_num);
+    if (moments->cursor + moments->scroll >= moments->option_num) {
+        moments->scroll = 0;
+        moments->cursor = moments->option_num - 1;
+    }
+
     int tdi = LabOptions_CPU[OPTCPU_TDI].val;
     int sdi = LabOptions_CPU[OPTCPU_SDIDIR].val;
     int slideoff_on = (tdi == CPUTDI_SLIDEOFF);
 
     LabOptions_CPU[OPTCPU_SLIDEOFFELSE].disable = !slideoff_on;
+    LabOptions_CPU[OPTCPU_DICHANCES].disable = (tdi != CPUTDI_CHANCES);
+    LabOptions_CPU[OPTCPU_AIRCHANCES].disable =
+        (CPUCounterActionsAir[LabOptions_CPU[OPTCPU_CTRAIR].val] != CPUACT_CHANCES);
     LabOptions_CPU[OPTCPU_SDIGROUNDELSE].disable = (sdi != SDIDIR_TOWARDGROUND);
 
     int reset_on = LabOptions_Combo[OPTCOMBO_RESET].val;
@@ -7437,7 +10279,8 @@ void Event_Update(void)
     // Toggle frame advance
     HSD_Pad *pad = PadGetMaster(stc_hmn_controller);
     int frame_advance_mask = 0;
-    if (LabOptions_Controls[OPTCTRL_DPAD_DOWN].val == DPAD_D_FRAME_ADVANCE)
+    // (a Trial playing on after its result has D-Down as Reset)
+    if (LabOptions_Controls[OPTCTRL_DPAD_DOWN].val == DPAD_D_FRAME_ADVANCE && !Trials_TakesDDown())
         frame_advance_mask = HSD_BUTTON_DPAD_DOWN;
     if (pad->down & frame_advance_mask)
         LabOptions_General[OPTGEN_FRAME].val ^= 1;
@@ -7466,6 +10309,8 @@ void Event_Think_LabState_Normal(GOBJ *event) {
     FighterData *cpu_data = cpu->userdata;
     HSD_Pad *pad = PadGetEngine(hmn_data->pad_index);
 
+    Trials_Think(hmn, cpu);
+
     static int move_timer = 0;
     const int MOVE_THRESHOLD = 10;
     // Move CPU
@@ -7476,7 +10321,10 @@ void Event_Think_LabState_Normal(GOBJ *event) {
     else
     {
         int place_cpu_mask = 0;
-        if (LabOptions_Controls[OPTCTRL_DPAD_DOWN].val == DPAD_D_PLACE_CPU)
+        // (a moment's D-Down is Watch your game only on the Ready card, where
+        // the game is held and this never runs; playing on after a result,
+        // Keep Going, has it as Reset)
+        if (LabOptions_Controls[OPTCTRL_DPAD_DOWN].val == DPAD_D_PLACE_CPU && !Trials_Kept())
             place_cpu_mask = HSD_BUTTON_DPAD_DOWN;
     
         if (pad->held & place_cpu_mask)
@@ -8155,6 +11003,9 @@ CounterInfo GetCounterInfo(void) {
         assert("invalid counter logic");
     }
     
+    if (info.action_id == CPUACT_CHANCES)
+        info.action_id = Lab_AirChanceAction();
+
     if (eventData->cpu_countertimer < info.counter_delay)
         info.disable = 1;
 

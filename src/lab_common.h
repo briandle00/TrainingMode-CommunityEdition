@@ -498,6 +498,7 @@ void Record_RestoreState(GOBJ *menu_gobj);
 void Record_CObjThink(GOBJ *gobj);
 void Record_GX(GOBJ *gobj, int pass);
 void Record_Think(GOBJ *rec_gobj);
+void Record_Seed(GOBJ *rec_gobj);
 void Record_Update(int ply, RecInputData *inputs, RecInputData *rerecord_inputs, int rec_mode);
 void Record_SetInputs(GOBJ *fighter, RecInputs *inputs, bool mirror);
 int Record_RearrangeButtons(RecInputs *inputs);
@@ -606,6 +607,17 @@ static char *stage_names[] = {
 // CSS Import
 s8 *onload_fileno = R13_OFFSET(-0x4670);
 s8 *onload_slot = R13_OFFSET(-0x466F);
+
+// zekku edition, Trials: going to a trial with other fighters or another
+// stage goes back through the import screen, which imports it by itself. What
+// it needs to carry is packed into onload_slot's spare bits; bit 0 is still the
+// memory card slot.
+#define TRIAL_ONLOAD_SLOT 0x01
+#define TRIAL_ONLOAD_KEEPGOING 0x02        // After the Result: Keep Going
+#define TRIAL_ONLOAD_PRACTICE 0x04         // Attempts: Practice (not counted)
+#define TRIAL_ONLOAD_GONEXT 0x08
+#define TRIAL_ONLOAD_MODE_SHIFT 4          // 2 bits: TRIAL_OFF/DEMO/TRY
+#define TRIAL_ONLOAD_AUTOSTART 0x40
 #define IMPORT_FILESPERPAGE 10
 enum ImportMenuStates
 {

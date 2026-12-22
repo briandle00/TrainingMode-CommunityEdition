@@ -291,6 +291,12 @@ void Wavedash_Think(WavedashData *event_data, FighterData *hmn_data)
             // success
             event_data->wd_attempted++;
             event_data->wd_succeeded++;
+            // zekku edition: the airdodge's frame (from the jump), its angle
+            // x10, and the frame a perfect one comes out on
+            event_vars->Practice_Detail(event_data->airdodge_count ? event_data->airdodge_frame[0] : 0,
+                                        (int)(event_data->angle * 10),
+                                        (int)hmn_data->attr.jump_startup_time + 1);
+            event_vars->Practice_Attempt(true, 0, 0);
     
             // check for perfect
             int perfect_frame = (int)hmn_data->attr.jump_startup_time + 1;
@@ -312,6 +318,10 @@ void Wavedash_Think(WavedashData *event_data, FighterData *hmn_data)
                 hmn_data->state_id == ASID_ESCAPEAIR)) {
             // failure
             event_data->wd_attempted++;
+            event_vars->Practice_Detail(event_data->airdodge_count ? event_data->airdodge_frame[0] : 0,
+                                        (int)(event_data->angle * 10),
+                                        (int)hmn_data->attr.jump_startup_time + 1);
+            event_vars->Practice_Attempt(false, 0, 0);   // zekku edition
             SFX_PlayCommon(3);
             event_data->result = 0;
         }

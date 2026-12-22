@@ -41,6 +41,16 @@ enum options_kbvals {
 #define CUSTOMKB_INIT_DMGMAX 80
 
 static const char *Values_HitStrength[] = {"Weak", "Normal", "Hard", "Shallow", "Custom"};
+
+// zekku edition: which ledge the CPU is sent off from
+enum options_side {
+    SIDE_RANDOM,
+    SIDE_LEFT,
+    SIDE_RIGHT,
+
+    SIDE_COUNT
+};
+static const char *Values_Side[] = {"Random", "Left", "Right"};
 static KBValues HitStrength_KBRange[] = {
     {
          80.f, 100.f, // mag
@@ -74,6 +84,7 @@ enum options_initial {
     OPT_MAIN_PERCENT,
     OPT_MAIN_HITSTRENGTH,
     OPT_MAIN_HITSTRENGTH_CUSTOMMENU,
+    OPT_MAIN_SIDE,
     OPT_MAIN_EXIT,
     
     OPT_MAIN_COUNT
@@ -108,6 +119,15 @@ static EventOption Options_Main[] = {
         .name = "Customize Hit Strength",
         .desc = {"Manually adjust where and how far the CPU",
                  "will be knocked back."},
+    },
+    {
+        .kind = OPTKIND_STRING,
+        .name = "Side",
+        .desc = {"Which side of the stage the CPU is sent off.",
+                 "Random picks one every reset."},
+        .values = Values_Side,
+        .value_num = countof(Values_Side),
+        .val = SIDE_RANDOM,
     },
     {
         .kind = OPTKIND_FUNC,

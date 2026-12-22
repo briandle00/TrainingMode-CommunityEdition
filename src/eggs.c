@@ -278,6 +278,16 @@ void Event_Think(GOBJ *event)
 
         // high score logic
         int high_score = Events_GetSavedScore(event_id);
+        // zekku edition: a minute's run is an attempt, eggs its progress,
+        // a pass when it matches or beats your best
+        event_vars->Practice_Attempt(egg_counter > 0 && egg_counter >= high_score,
+                                     egg_counter, high_score);
+        // ...written now and waited for: the match ends on this frame, and
+        // a write one step a frame (or the ten-second one, which falls on
+        // this very frame) did not always finish before it - the minute's
+        // run was lost (seen: 23 eggs, a new best, came back 0 attempts)
+        if (event_vars->Practice_SaveNow)
+            event_vars->Practice_SaveNow();
         if (egg_counter > high_score)
         {
             MatchInfo_0x0010_store(0x9c40); // Makes "new record" audio happen, IDK why

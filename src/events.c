@@ -1,6 +1,7 @@
 #include "events.h"
 #include "savestate.h"
 #include "osds.h"
+#include "practice.h"
 #include <stdarg.h>
 
 /////////////////////
@@ -786,6 +787,19 @@ EventVars stc_event_vars = {
     .HUD_DrawActionLogBar = HUD_DrawActionLogBar,
     .HUD_DrawActionLogKey = HUD_DrawActionLogKey,
     .HUD_DrawInfoPanel = HUD_DrawInfoPanel,
+    .Practice_Row = Practice_Row,
+    .Practice_Attempt = Practice_Attempt,
+    .Practice_Save = Practice_Save,
+    .Practice_Detail = Practice_Detail,
+    .Practice_OptionsDue = Practice_OptionsDue,
+    .Practice_SaveNow = Practice_SaveNow,
+    .Practice_Punish = Practice_Punish,
+    .Practice_Count = Practice_Count,
+    .Practice_SlotChances = Practice_SlotChances,
+    .Practice_TrialGoal = Practice_TrialGoal,
+    .Practice_Unscored = Practice_Unscored,
+    .Practice_Seeds = Practice_Seeds,
+    .Practice_Held = Practice_Held,
 };
 
 static GOBJ *stc_msgmgr;
@@ -1263,6 +1277,9 @@ void StartOSDs(void)
     // Very low priority of 20, runs after everything else
     GOBJ *osd_gobj = GObj_Create(0, 7, 0);
     GObj_AddProc(osd_gobj, OSD_Think, 20);
+
+    // zekku edition: every event's match starts here, the asm ones too
+    Practice_MatchStart();
 }
 
 void EventLoad(void)
@@ -1312,6 +1329,9 @@ void EventLoad(void)
     if (event_desc->disable_hazards == 1)
         Hazards_Disable();
 
+    // zekku edition: what the practice results count this as
+    Practice_EventLoad(event_desc);
+
     // Store update function
     HSD_Update *update = stc_hsd_update;
     update->onFrame = EventUpdate;
@@ -1343,6 +1363,9 @@ void EventLoad(void)
     // Run this event's init function
     if (evFunction->Event_Init)
         evFunction->Event_Init(gobj);
+
+    // zekku edition: the options zekku asked for, as if picked in the menu
+    Practice_EventReady(*evFunction->menu_start);
 };
 
 void UpdateDevCamera(void)
@@ -1398,6 +1421,9 @@ void EventUpdate(void)
         evFunction->Event_Update();
 
     UpdateDevCamera();
+
+    // zekku edition: unsaved practice results, at a quiet moment
+    Practice_Update();
 
     // This is the vanilla callback. This code handles the vanilla develop.
     // mode shortcuts. We could probably delete it if we want to.
@@ -1465,11 +1491,15 @@ void OnSceneChange(void)
 #if TM_DEBUG
     TM_CreateConsole();
 #endif
+
+    // zekku edition: an event zekku asked for picks its fighter itself
+    Practice_SceneChange();
 };
 
 void OnBoot(void)
 {
-    // OSReport("hi this is boot\n");
+    // zekku edition: straight into the trial or event zekku asked for
+    Practice_Boot();
 };
 
 void OnStartMelee(void)
@@ -1591,6 +1621,7 @@ JOBJ *IDToBone(FighterData *fighter_data, JOBJ *id_as_ptr)
 void Event_IncTimer(GOBJ *gobj)
 {
     stc_event_vars.game_timer++;
+    Practice_Tick();
 }
 void TM_CreateWatermark(void)
 {
@@ -1732,6 +1763,15 @@ GOBJ *Message_Display(int msg_kind, int queue_num, int msg_color, char *format, 
 {
 
     va_list args;
+
+    // zekku edition: the Lab's timing overlays count toward the practice results
+    int practice_osd = Practice_OSDKind(format);
+    if (practice_osd >= 0) {
+        va_start(args, format);
+        int frame = va_arg(args, int);
+        va_end(args);
+        Practice_OSDMessage(queue_num, practice_osd, frame);
+    }
 
     MsgMngrData *mgr_data = stc_msgmgr->userdata;
 

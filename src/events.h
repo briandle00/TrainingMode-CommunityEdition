@@ -6,8 +6,11 @@
 #include "savestate.h"
 #include <stdint.h>
 
-#define TM_VERSSHORT "TM-CE v1.4 20DK"
-#define TM_VERSLONG "TM Community Edition v1.4 20DK"
+// the edition's name - rename it here and it changes everywhere it shows
+#define TM_EDITION "zekku"
+// what the title screen and every match's corner show: the name alone
+#define TM_VERSSHORT TM_EDITION
+#define TM_VERSLONG "TM Community Edition v1.4 - " TM_EDITION " Edition"
 #define EVENT_DATASIZE 512
 #define TM_FUNC -(50 * 4)
 
@@ -230,6 +233,9 @@ typedef struct RNGControl
     u8 luigi_misfire;   // 0x2
     u8 gnw_hammer;      // 0x3
     u8 nana_throw;      // 0x4
+    // a played-back Trial's recorded seed, put back at each fighter's input
+    // point too (ASM Recorded Seed.asm at 8006ad10; lab.c Lab_SeedHook)
+    void (*seed_hook)(GOBJ *fighter);   // 0x8
 } RNGControl;
 
 typedef struct HUDCamData {
@@ -240,6 +246,23 @@ typedef struct HUDCamData {
 } HUDCamData;
 
 #define EventVarsFlag_ForceGameLoop (1u << 0) // forces the update loop to continuously run
+
+// An item a fighter holds on a Trial's first frame, as the replay had it
+// (MLHELD on the card, practice.c Practice_Held; lab.c Lab_HeldGive)
+#define PRACTICE_HELD_ITEMS 4
+typedef struct PracticeHeldItem
+{
+    u8 ply;             // the Lab's fighter slot: 0 the player's, 1 the CPU's
+    u8 sub;             // 0 (a second fighter of a slot is not given items)
+    u16 kind;           // the game's item kind (99 turnip, 6 Bob-omb, 7 Mr. Saturn, 12 beam sword, 58/59 bombs)
+    u8 face;            // a turnip's face (0-7)
+    u8 state;           // the item's state in the replay
+    u16 flags;          // 0
+    float timer;        // the item's life timer (the replay's expiration timer)
+    float x;            // where it is
+    float y;
+    float facing;       // the item's facing direction
+} PracticeHeldItem;     // 24 bytes
 
 typedef struct EventVars
 {
@@ -280,6 +303,44 @@ typedef struct EventVars
     Rect (*HUD_DrawActionLogBar)(u8 *action_log, GXColor *color_lookup, int log_count);
     void (*HUD_DrawActionLogKey)(char **action_names, GXColor *action_colors, int action_count);
     void (*HUD_DrawInfoPanel)(const char **label, const char **info, int count);
+
+    // zekku edition, the practice loop (practice.c): what is being
+    // practised, each attempt at it, and "write the results now"
+    void (*Practice_Row)(const char *name);
+    void (*Practice_Attempt)(int passed, int progress, int goal);
+    void (*Practice_Save)(void);
+    // ...and the event's own numbers for the next attempt's run record
+    void (*Practice_Detail)(int v0, int v1, int v2);
+    // ...and whether the request's options are still to be set (an event
+    // whose first frame does something the options change waits for them)
+    int (*Practice_OptionsDue)(void);
+    // ...and "write the results now and wait for it", for a count made as
+    // the match ends (Eggs-ercise's and Slalom's minute)
+    void (*Practice_SaveNow)(void);
+    // ...and the punish a Trial is about, from the request (version 4): its
+    // line and its steps (PracticePunishStep); -1 when there's none for this Trial
+    int (*Practice_Punish)(const char *trial, const char **text, const void **steps);
+    // ...and an attempt on a row of its own beside the event's: the row's
+    // name, the run record's kind (PRACTICE_REC_*), passed or not
+    void (*Practice_Count)(const char *row, int kind, int passed);
+    // ...and the chance of each CPU recording slot a Trial plays, from the
+    // request (version 5): percent for slots 1-6; 0 when it gives none
+    int (*Practice_SlotChances)(const char *trial, u8 *chance);
+    // ...and what the Trial is, from the request (version 6): its
+    // PracticeTrialGoal copied into `goal`; its row in the table, from 1 (a
+    // Trial attempt's run record carries it); 0 when the request names none
+    int (*Practice_TrialGoal)(const char *trial, void *goal);
+    // ...and a Trial attempt played in Practice: not counted, only how many
+    // (version 7)
+    void (*Practice_Unscored)(void);
+    // ...and the game's recorded random seed of each frame of a Trial's
+    // recording (MLSEEDS on the card): how many frames (0: none), their seeds,
+    // a step (not 0: frame k's seed is rows[0] + (k - 1) * step), and per
+    // frame the draws from its start to the first fighter's input (255: none)
+    int (*Practice_Seeds)(const char *trial, const u32 **rows, u32 *step, const u8 **draws);
+    // ...and the items the fighters hold on a Trial's first frame (MLHELD on
+    // the card): how many (0: none) and the items
+    int (*Practice_Held)(const char *trial, const PracticeHeldItem **items);
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)

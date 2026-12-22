@@ -9,6 +9,8 @@
 
 static int reset_timer = -1;
 static int edgeguard_timer = 0;
+static int practice_launched = false; // zekku edition: a launch not yet counted
+static int practice_kb = 0, practice_angle = 0; // ...and how hard and at what angle
 EventMenu *Event_Menu = &Menu_Main;
 
 static void UpdatePosition(GOBJ *fighter) {
@@ -177,6 +179,7 @@ static void Reset_CPU(GOBJ *cpu, int side_idx, int dmg, float kb_mag, float kb_a
 static void Reset(void) {
     event_vars->Savestate_Load_v1(event_vars->savestate, Savestate_Silent);
     edgeguard_timer = 0;
+    practice_launched = true;
 
     for (int ply = 0; ply < 2; ++ply) {
         MatchHUDElement *hud = &stc_matchhud->element_data[ply];
@@ -184,10 +187,14 @@ static void Reset(void) {
             Match_CreateHUD(ply);
     }
 
-    int side_idx = HSD_Randi(2);
+    // zekku edition: a fixed side, or either (side_idx 0 is the left ledge)
+    int side_opt = Options_Main[OPT_MAIN_SIDE].val;
+    int side_idx = side_opt == SIDE_RANDOM ? HSD_Randi(2) : side_opt - SIDE_LEFT;
     KBValues vals = HitStrength_KBRange[Options_Main[OPT_MAIN_HITSTRENGTH].val];
     float kb_mag = vals.mag_min + (vals.mag_max - vals.mag_min) * HSD_Randf();
     float kb_angle = vals.ang_min + (vals.ang_max - vals.ang_min) * HSD_Randf();
+    practice_kb = (int)kb_mag;
+    practice_angle = (int)kb_angle;
     int hmn_dmg = Options_Main[OPT_MAIN_PERCENT].val;
     int cpu_dmg = vals.dmg_min + HSD_Randi(vals.dmg_max - vals.dmg_min);
     
@@ -285,8 +292,16 @@ void Event_Init(GOBJ *gobj) {
 
 void Event_Think(GOBJ *menu) {
     // For some reason, Savestate_Save crashes in Event_Init.
-    // So we need to init on first think frame.
-    if (event_vars->game_timer == 1) {
+    // So we need to init on first think frame - the first one after a
+    // zekku request's options are set, so the first launch has them
+    // (they can come a few frames into the match)
+    static int started = false;
+    if (event_vars->game_timer <= 1)
+        started = false;
+    if (!started) {
+        if (event_vars->Practice_OptionsDue && event_vars->Practice_OptionsDue())
+            return;
+        started = true;
         event_vars->Savestate_Save_v1(event_vars->savestate, Savestate_Silent);
         Reset();
     }
@@ -333,6 +348,21 @@ void Event_Think(GOBJ *menu) {
         )
     ) {
         reset_timer = RESET_DELAY;
+        // zekku edition: each launch is an attempt, a pass if the CPU died
+        // (and you didn't) before it could recover. D-Pad left's reset isn't one.
+        if (practice_launched) {
+            // the run: frames from the launch, how it ended (1 the CPU died, 2 you
+            // died, 3 it grabbed the ledge, 4 knocked down on stage, 5 actionable
+            // on stage, 6 actionable high above it) plus the angle << 8, and the
+            // knockback
+            int how = cpu_data->flags.dead ? 1 : hmn_data->flags.dead ? 2
+                : cpu_data->state_id == ASID_CLIFFCATCH ? 3
+                : cpu_data->state_id == ASID_DOWNWAITU || cpu_data->state_id == ASID_DOWNWAITD ? 4
+                : IsGroundActionable(cpu) ? 5 : 6;
+            event_vars->Practice_Detail(edgeguard_timer, how | (practice_angle << 8), practice_kb);
+            event_vars->Practice_Attempt(cpu_data->flags.dead && !hmn_data->flags.dead, 0, 0);
+        }
+        practice_launched = false;
     }
     
     HSD_Pad *pad = PadGetMaster(hmn_data->pad_index);

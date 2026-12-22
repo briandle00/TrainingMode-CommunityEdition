@@ -4,18 +4,42 @@
 
 Training Mode - Community Edition is an expanded and updated version of UnclePunch's training modpack for Super Smash Bros. Melee.
 
-This is a personal fork - upstream plus the changes in [CHANGES.md](CHANGES.md).
+## This fork
 
-Download it from [releases](../../releases/latest), unzip, and drag your own
-Melee 1.02 (NTSC-U) ISO onto `DRAG VANILLA MELEE HERE.bat`. That is an xdelta
-patch, so you supply your own copy of Melee.
+This is a personal fork of
+[AlexanderHarrison/TrainingMode-CommunityEdition](https://github.com/AlexanderHarrison/TrainingMode-CommunityEdition),
+which continues [UnclePunch's Training Mode](https://github.com/UnclePunch/Training-Mode).
+Almost all of what is here is their work and that of TM-CE's contributors. The
+fork adds a Combo Training menu and new DI/SDI options to the Lab, two
+changes to the Combo Training event (also sent upstream as
+[#350](https://github.com/AlexanderHarrison/TrainingMode-CommunityEdition/pull/350)
+and [#351](https://github.com/AlexanderHarrison/TrainingMode-CommunityEdition/pull/351)),
+and a banner with updated credits. [CHANGES.md](CHANGES.md) lists every
+change and how it works.
 
-To build instead of patching:
+Branches:
+
+- `personal` (also `master` here) - upstream `master` plus the changes above.
+- `zekku-practice-loop` - `personal` plus the zekku edition: Trials, for practising
+  moments exported from [zekku](https://zekku.gg).
+
+No game files are in this repository or its releases. You supply your own
+Melee 1.02 (NTSC-U) ISO.
+
+Download it from [releases](../../releases/latest), unzip, and drag your ISO
+onto `DRAG VANILLA MELEE HERE.bat`. That applies an xdelta patch to your copy
+of Melee.
+
+To build instead of patching, install devkitPro's GameCube package (see
+[DEVELOPMENT.md](DEVELOPMENT.md)), then:
 
 ```
 ./build.sh "/path/to/Super Smash Bros. Melee (USA) (En,Ja) (Rev 2).iso"          # TM-CE.iso
 ./build.sh "/path/to/Super Smash Bros. Melee (USA) (En,Ja) (Rev 2).iso" release  # + TM-CE.zip
 ```
+
+On Windows, run it from Git Bash; [CHANGES.md](CHANGES.md#building) has the
+one extra setting it needs.
 
 For the unmodified upstream version, use
 [its releases](https://github.com/AlexanderHarrison/TrainingMode-CommunityEdition/releases/latest).
