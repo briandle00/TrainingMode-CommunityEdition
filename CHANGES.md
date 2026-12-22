@@ -247,7 +247,10 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
   of a Trial in Practice and out of play after a result. Both options ride
   through the import screen as `onload_slot` bits 1 and 2.
 - **L. Take over your game** (branch `tm-takeover`, on practice-loop-dpad-stock).
-  While D-Down plays your real game the panel adds "Any Input: Take Over".
+  While D-Down plays your real game the panel adds "Any Input: Take Over"
+  (and a watch no longer shows the "free play: nothing counted" row). The
+  panel's watch rows are "Your Game" and "Phillip's Game" (they were
+  "Watching your game" and "Watching Phillip's line", squeezed to fit).
   Let go of the controller, then move: from that frame your side is yours (Record's takeover
   path, as G's handover) and the CPU carries on with the opponent's real
   inputs, so a throw the replay already did meets their real DI. The D-Down

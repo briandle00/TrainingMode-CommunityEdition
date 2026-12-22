@@ -7275,9 +7275,9 @@ static void Trials_HUDBuild(void)
     if (stc_trial_result != TRIAL_RESULT_NONE)
         Trials_Copy(info, stc_trial_result_text, TRIAL_HUD_TEXT);
     else if (stc_trial_watching == TRIAL_WATCH_REAL)
-        sprintf(info, "Watching your game");
+        sprintf(info, "Your Game");
     else if (stc_trial_watching == TRIAL_WATCH_PHILLIP)
-        sprintf(info, "Watching Phillip's line");
+        sprintf(info, "Phillip's Game");
     else if (stc_trial_cleared)
         sprintf(info, "CLEAR!");
     else if (stc_trial_learning || stc_trial_target_n < 0 || stc_trial_mode == TRIAL_DEMO)
@@ -7378,7 +7378,9 @@ static void Trials_HUDBuild(void)
         else
             sprintf(stc_trial_panel[n].info, " ");
     }
-    if (n == top) {     // nothing to list yet
+    // nothing to list yet (L: a watch says nothing in its place: its rows are
+    // Moment, Your Game and what takes it over)
+    if (n == top && stc_trial_watching == TRIAL_WATCH_NONE) {
         sprintf(stc_trial_panel[n].label, "  ");
         sprintf(stc_trial_panel[n].info, stc_trial_target_n == 0 ? "free play: nothing counted" : "...");
         n++;
