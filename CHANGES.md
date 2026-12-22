@@ -248,8 +248,7 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
   through the import screen as `onload_slot` bits 1 and 2.
 - **L. Take over your game** (branch `tm-takeover`, on practice-loop-dpad-stock).
   While D-Down plays your real game the panel adds "Move: Take over". Let
-  go of the controller, then move (any stick, button or trigger, as Ready's
-  "Move to start"): from that frame your side is yours (Record's takeover
+  go of the controller, then move: from that frame your side is yours (Record's takeover
   path, as G's handover) and the CPU carries on with the opponent's real
   inputs, so a throw the replay already did meets their real DI. The D-Down
   press, or anything held from the watch's first frame, takes nothing over;
@@ -262,7 +261,16 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
   hit the real game did not have makes it the Lab's CPU. It ends as an
   attempt with nothing to judge: at its end frame Ready again (Keep Going:
   plays on, D-Down Reset). D-Left, Restart and the other moments start the
-  moment over as always. No change to the practice file.
+  moment over as always. No change to the practice file. Rest and a move
+  have a gap between them (`src/trial_takeover.inc`, host-tested in
+  `tests/trial_takeover_test.c`), so a worn controller neither fires it nor
+  is kept from arming it: at rest is both sticks inside the game's own dead
+  zone (|v| <= 0.2750, 22 of 80 units: drift there still arms), both analog
+  triggers under 30 and no button; a move is a stick axis at 0.4000 (32
+  units) or more, an analog trigger at 56 or more (40% of a full press of
+  about 140, past the game's light shield at 43), or a button (A, B, X, Y,
+  Z, digital L or R). A stick at 23-31 units or a trigger at 30-55 is
+  neither.
 - **Practice file version 7**: the request's `trial_flags` (0x37, padding
   before): `PRACTICE_TRIAL_KEEP_GOING`, `PRACTICE_TRIAL_UNSCORED` for every
   Trial it opens; the results' `unscored` (0x11E).
