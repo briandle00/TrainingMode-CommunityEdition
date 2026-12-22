@@ -5134,12 +5134,13 @@ void Record_GX(GOBJ *gobj, int pass)
 static const u32 *stc_seed_rows = NULL;
 static int stc_seed_n = 0;          // recording frames with a seed, from 1
 static u32 stc_seed_step = 0;       // not 0: frame k's seed is rows[0] + (k - 1) * step
+static int stc_seed_shift = 0;      // frames the recording's state was re-saved on by (Record_RemakeState)
 
 void Record_Seed(GOBJ *rec_gobj)
 {
     if (rec_state->is_exist != 1 || stc_seed_n <= 0)
         return;
-    int f = event_vars->game_timer - rec_state->frame;
+    int f = event_vars->game_timer - rec_state->frame + stc_seed_shift;
     if (f < 1 || f > stc_seed_n)
         return;
     **stc_rng_seed = stc_seed_step ? stc_seed_rows[0] + (u32)(f - 1) * stc_seed_step
@@ -5151,6 +5152,7 @@ static void Lab_SeedsFor(const char *trial)
 {
     stc_seed_rows = NULL;
     stc_seed_step = 0;
+    stc_seed_shift = 0;
     stc_seed_n = event_vars->Practice_Seeds == NULL || trial == NULL
         ? 0 : event_vars->Practice_Seeds(trial, &stc_seed_rows, &stc_seed_step);
 }
@@ -5500,6 +5502,8 @@ int Record_RemakeState(void)
         Record_OnSuccessfulSave(0);
     int new_frame = rec_state->frame;
     int time_diff = new_frame - prev_frame;
+    // (the recorded seeds stay on the recording's frames, as its inputs do)
+    stc_seed_shift += time_diff;
     
     // If we re-save during mirroring, then we NEED to show the new savestate as unmirrored.
     // That's just how savestates work. So to use old, unmirrored inputs, we need to reverse them in place.
