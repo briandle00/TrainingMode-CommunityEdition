@@ -1360,6 +1360,9 @@ void EventLoad(void)
     GOBJ_InitCamera(hudcam_gobj, HUD_CObjThink, 7);
     hudcam_gobj->cobj_links = 1 << GXLINK_HUD;
     
+    // (no player's port yet: the pause menu answers Start on every port)
+    stc_event_vars.player_port = 0;
+
     // Run this event's init function
     if (evFunction->Event_Init)
         evFunction->Event_Init(gobj);

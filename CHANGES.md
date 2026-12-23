@@ -98,6 +98,20 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
   menu's) judges nothing and says "watch the demo" all along, never "0 of 2
   landed". A Trial whose checklist is the demo's (zekku names no goal for
   it) plays the demo once first, as Try It did, then holds at Ready.
+  - **Whoever presses first plays** (the owner's rule, 2026-12-23). On the
+    Ready card the first controller to press, on any port, is the player for
+    the moment and every restart of it (`src/trial_claim.inc`, host-tested in
+    `tests/trial_claim_test.c`); the port the match was set up with is only
+    the player's until then, and nothing starts before a press. A press is a
+    button newly down (A, B, X, Y, Z, L, R, Start, the D-pad) or a stick or
+    analog trigger moved as far as a takeover's move (32 of 80 units, a
+    trigger at 56) on a controller seen at rest first, so a stick sitting off
+    center or a trigger resting part-way down never claims it; an unplugged
+    port never does. With the pause menu up only Start counts. From the claim
+    the CPU and the Lab's spare port go to ports with no controller where
+    there are such, and the other controllers are nobody's: Load and Save
+    State, D-Down's Reset and the pause menu's Start (`EventVars.player_port`)
+    answer the player's controller only.
 - **C. A result you can read.** An attempt ends in words, big in the middle of
   the screen on a green or red band for half a second with a sound, the
   panel's top line saying the same, then Ready: "GREAT! Punished" (a punish's

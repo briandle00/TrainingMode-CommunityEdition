@@ -144,6 +144,9 @@ void EventMenu_Update(GOBJ *gobj)
     // So we detect if we are in the menu and allow the unpause to prevent a softlock.
     if (event_vars->game_timer > 3 || menu_data->mode == MenuMode_Paused) {
         for (int i = 0; i < 4; i++) {
+            // (an event that has given its player a port: that controller's Start only)
+            if (event_vars->player_port && i != event_vars->player_port - 1)
+                continue;
             HSD_Pad *pad = PadGetMaster(i);
             if (pad->down & HSD_BUTTON_START) {
                 pause_pressed = true;

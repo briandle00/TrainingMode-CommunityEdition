@@ -349,6 +349,10 @@ typedef struct EventVars
     // ...and the items the fighters hold on a Trial's first frame (MLHELD on
     // the card): how many (0: none) and the items
     int (*Practice_Held)(const char *trial, const PracticeHeldItem **items);
+    // the port the event has given its player (from 1; 0: none): the pause
+    // menu then opens and closes on that controller's Start only (the Lab:
+    // a moment's player, the first controller to press on its Ready card)
+    int player_port;
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)

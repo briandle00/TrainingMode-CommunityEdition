@@ -24,6 +24,10 @@ static char stc_save_name[32] = "TM Input Recording";
 static u8 stc_hmn_controller;             // making this static so importing recording doesnt overwrite
 static u8 stc_cpu_controller;             // making this static so importing recording doesnt overwrite
 static u8 stc_null_controller;            // making this static so importing recording doesnt overwrite
+// a controller has pressed on a moment's Ready card and stc_hmn_controller is
+// its port, for the moment and its restarts (Trials_Claim, trial_claim.inc)
+static int stc_hmn_claimed = false;
+static int stc_claim_rest[4];              // the ports seen at rest on the card (a stick claims only after)
 
 static int stc_overlays_running[4] = { -1, -1, -1, -1 };
 
@@ -3761,6 +3765,9 @@ int Update_CheckPause()
     HSD_Update *update = stc_hsd_update;
     int isChange = 0;
 
+    // (a moment's Ready card: the first controller to press is the player)
+    Trials_Claim();
+
     // get their pad (stc_hmn_controller is the human's controller port
     // already: Fighter_GetControllerPort takes a player slot)
     int controller = stc_hmn_controller;
@@ -6486,6 +6493,7 @@ static int stc_trial_inherit = -2;
 // L-cancel (Slippi's flag, and lcancel.c's).
 #include "trial_landing.inc"
 #include "trial_takeover.inc"
+#include "trial_claim.inc"
 #define TRIAL_LCANCEL 7
 #define TRIAL_KIRBY_JUMPS_LAST 350      // JumpAerialF1 .. JumpAerialF5Met, from 341
 #define TRIAL_PUFF_JUMPS_LAST 345       // JumpAerialF1 .. JumpAerialF5, from 341
@@ -8166,6 +8174,15 @@ int Trials_PauseCheck(int paused, HSD_Pad *pad)
 {
     if (stc_trial_mode != TRIAL_TRY || !stc_trial_ready || Pause_CheckStatus(1) == 2)
         return -1;
+    // nobody has pressed yet (Trials_Claim): nothing starts, held as loaded
+    if (!stc_hmn_claimed) {
+        if (!paused) {
+            Record_ReloadHeld();
+            return 1;
+        }
+        stc_reload_due = false;
+        return 0;
+    }
     int input = Trials_PadMoved(pad);
     if (!paused) {
         // the moment has just started over: hold it, unless you're already
@@ -8194,6 +8211,94 @@ int Trials_PauseCheck(int paused, HSD_Pad *pad)
         return 1;
     }
     return 0;
+}
+
+// a port the Lab answers on: any until a controller has claimed the moment,
+// then only the player's (Load and Save State, D-Down's Reset while playing
+// on; the pause menu's Start, event_vars->player_port)
+int Lab_PortIsPlayers(int port)
+{
+    return !stc_hmn_claimed || port == stc_hmn_controller;
+}
+
+static u8 Lab_PortAfter(u8 now, u8 old_hmn, u8 old_cpu, u8 old_null)
+{
+    if (now == old_hmn) return stc_hmn_controller;
+    if (now == old_cpu) return stc_cpu_controller;
+    if (now == old_null) return stc_null_controller;
+    return now;
+}
+
+// the player on `port` from this frame: the CPU and the spare (the port a
+// recording plays your side through) on ports with no controller where there
+// are such, the fighters' pads, their player blocks and the states a load
+// puts back (the moment's and the player's own), and the pause menu's port
+static void Lab_SetPlayerPort(int port)
+{
+    int plugged[4];
+    for (int i = 0; i < 4; i++)
+        plugged[i] = PadGetMaster(i)->error == 0;
+    u8 old_hmn = stc_hmn_controller, old_cpu = stc_cpu_controller, old_null = stc_null_controller;
+    stc_hmn_controller = port;
+    stc_cpu_controller = Claim_FreePort(port, 0, plugged);
+    stc_null_controller = Claim_FreePort(port, 1 << stc_cpu_controller, plugged);
+    FighterData *hmn_data = Fighter_GetGObj(0)->userdata;
+    FighterData *cpu_data = Fighter_GetGObj(1)->userdata;
+    hmn_data->pad_index = Lab_PortAfter(hmn_data->pad_index, old_hmn, old_cpu, old_null);
+    cpu_data->pad_index = Lab_PortAfter(cpu_data->pad_index, old_hmn, old_cpu, old_null);
+    Fighter_GetPlayerblock(hmn_data->ply)->controller = stc_hmn_controller;
+    Fighter_GetPlayerblock(cpu_data->ply)->controller = stc_cpu_controller;
+    Savestate_v1 *states[2] = {rec_state, event_vars->savestate};
+    for (int i = 0; i < 2; i++) {
+        if (states[i] == NULL)
+            continue;
+        states[i]->ft_state[hmn_data->ply].player_block.controller = stc_hmn_controller;
+        states[i]->ft_state[cpu_data->ply].player_block.controller = stc_cpu_controller;
+    }
+    event_vars->player_port = port + 1;
+    stc_hmn_claimed = true;
+    TMLOG("player: port %d (CPU %d, spare %d)\n", port + 1, stc_cpu_controller + 1, stc_null_controller + 1);
+}
+
+// Who plays the moment (trial_claim.inc), from the Lab's pause check every
+// frame before it reads the player's pad: on the Ready card, until a
+// controller has, the first to press is the player. With the pause menu up
+// only Start counts (the press that opened it): what is pressed in the menu
+// is the menu's.
+void Trials_Claim(void)
+{
+    if (stc_hmn_claimed || !Trials_CardUp())
+        return;
+    int presses = HSD_BUTTON_A | HSD_BUTTON_B | HSD_BUTTON_X | HSD_BUTTON_Y | HSD_TRIGGER_Z
+        | HSD_TRIGGER_L | HSD_TRIGGER_R | HSD_BUTTON_START | HSD_BUTTON_DPAD_UP
+        | HSD_BUTTON_DPAD_DOWN | HSD_BUTTON_DPAD_LEFT | HSD_BUTTON_DPAD_RIGHT;
+    int got = -1;
+    if (Pause_CheckStatus(1) == 2) {
+        for (int k = -1; k < 4 && got < 0; k++) {
+            int p = k < 0 ? stc_hmn_controller : k;
+            HSD_Pad *hp = PadGetMaster(p);
+            if (hp->error == 0 && (hp->down & HSD_BUTTON_START))
+                got = p;
+        }
+    } else {
+        ClaimPad pads[4];
+        for (int i = 0; i < 4; i++) {
+            HSD_Pad *hp = PadGetMaster(i);
+            pads[i] = (ClaimPad){
+                .plugged = hp->error == 0,
+                .pressed = (hp->down & presses) != 0,
+                .now = {
+                    .buttons = hp->held & (HSD_BUTTON_A | HSD_BUTTON_B | HSD_BUTTON_X | HSD_BUTTON_Y
+                                           | HSD_TRIGGER_Z | HSD_TRIGGER_L | HSD_TRIGGER_R),
+                    .sx = hp->fstickX, .sy = hp->fstickY, .cx = hp->fsubstickX, .cy = hp->fsubstickY,
+                    .tl = hp->triggerLeft, .tr = hp->triggerRight,
+                },
+            };
+        }
+        got = Claim_Step(stc_claim_rest, pads, stc_hmn_controller);
+    }
+    if (got >= 0)
+        Lab_SetPlayerPort(got);
 }
 
 // L: a frame of Watch your game - the controller at rest, then a move, and
@@ -8558,7 +8663,7 @@ static void Trials_KeptThink(FighterData *hmn_data, FighterData *cpu_data)
     if (Pause_CheckStatus(1) != 2) {
         for (int port = 0; port < 4; port++) {
             HSD_Pad *pad = PadGetMaster(port);
-            if (pad != NULL && (pad->down & HSD_BUTTON_DPAD_DOWN)) {
+            if (pad != NULL && Lab_PortIsPlayers(port) && (pad->down & HSD_BUTTON_DPAD_DOWN)) {
                 stc_trial_ddown_taken = true;
                 Trials_Again();
                 return;
@@ -8842,6 +8947,8 @@ void Savestates_Update()
             {
                 HSD_Pad *pad = PadGetMaster(port);
                 if (pad == NULL) continue; // Skip if no controller in this port
+                // (a moment's player has claimed it: only their controller)
+                if (!Lab_PortIsPlayers(port)) continue;
 
                 // Save state (D-pad right)
                 if (pad->held & savestate_mask)
@@ -10311,6 +10418,10 @@ void Event_Init(GOBJ *gobj)
     stc_hmn_controller = Fighter_GetControllerPort(hmn_data->ply);
     stc_cpu_controller = (stc_hmn_controller+1) % 4;
     stc_null_controller = (stc_cpu_controller+1) % 4;
+    // (a moment's player: whoever presses first on its Ready card, Trials_Claim)
+    stc_hmn_claimed = false;
+    memset(stc_claim_rest, 0, sizeof(stc_claim_rest));
+    event_vars->player_port = 0;
 
     // set CPU AI to no_act 15
     cpu_data->cpu.ai = 15;
