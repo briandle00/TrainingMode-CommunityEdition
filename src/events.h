@@ -16,12 +16,18 @@
 
 #define ANALOG_TRIGGER_THRESHOLD 43
 
-// disable all logs in release mode
+// disable all logs in release mode. Logs go to the emulator's log only:
+// nothing is drawn over the game, whatever the build (the on-screen console
+// is a separate opt-in, TM_DEBUG_CONSOLE)
 #if TM_DEBUG
+#if TM_DEBUG_CONSOLE
 #define TMLOG(...) do { \
     DevelopText_AddString(event_vars->db_console_text, __VA_ARGS__); \
     OSReport(__VA_ARGS__); \
 } while (0)
+#else
+#define TMLOG(...) OSReport(__VA_ARGS__)
+#endif
 #define TMLOG_ONCE(...) do { \
     static int __logged_once = 0; \
     if (!__logged_once) { \

@@ -314,7 +314,6 @@ static void Practice_WriteStart(void)
         return;
     Practice_BuildWrites();
     stc_pw_done = 0;
-    TMLOG("practice: write %d\n", stc_practice.res.writes);
     if (CARDMountAsync(0, Practice_WorkArea(), 0, Practice_CardDone) != CARD_RESULT_READY) {
         Practice_WriteDone(false);
         return;

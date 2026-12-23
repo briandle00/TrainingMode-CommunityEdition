@@ -1491,7 +1491,7 @@ void OnSceneChange(void)
     // Hook exists at 801a4c94
     TM_CreateWatermark();
 
-#if TM_DEBUG
+#if TM_DEBUG && TM_DEBUG_CONSOLE
     TM_CreateConsole();
 #endif
 
