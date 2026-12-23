@@ -247,22 +247,30 @@ typedef struct HUDCamData {
 
 #define EventVarsFlag_ForceGameLoop (1u << 0) // forces the update loop to continuously run
 
-// An item a fighter holds on a Trial's first frame, as the replay had it
-// (MLHELD on the card, practice.c Practice_Held; lab.c Lab_HeldGive)
-#define PRACTICE_HELD_ITEMS 4
+// An item a fighter holds on a Trial's first frame, or a shot of its in the
+// air there, as the replay had it (MLHELD on the card, practice.c
+// Practice_Held; lab.c Lab_HeldGive)
+#define PRACTICE_HELD_ITEMS 8
+#define PRACTICE_HELD_FLYING 1   // flags: a shot in the air (a laser, a needle), not in a hand
 typedef struct PracticeHeldItem
 {
-    u8 ply;             // the Lab's fighter slot: 0 the player's, 1 the CPU's
+    u8 ply;             // the Lab's fighter slot: 0 the player's, 1 the CPU's (its owner)
     u8 sub;             // 0 (a second fighter of a slot is not given items)
-    u16 kind;           // the game's item kind (99 turnip, 6 Bob-omb, 7 Mr. Saturn, 12 beam sword, 58/59 bombs)
+    u16 kind;           // the game's item kind (99 turnip, 6 Bob-omb, 7 Mr. Saturn, 12 beam sword, 58/59 bombs;
+                        // in the air: 54/55 Fox's and Falco's lasers, 79 Sheik's needle)
     u8 face;            // a turnip's face (0-7)
     u8 state;           // the item's state in the replay
-    u16 flags;          // 0
+    u16 flags;          // PRACTICE_HELD_FLYING or 0
     float timer;        // the item's life timer (the replay's expiration timer)
     float x;            // where it is
     float y;
     float facing;       // the item's facing direction
-} PracticeHeldItem;     // 24 bytes
+    float vx;           // (in the air) its velocity
+    float vy;
+    u16 instance;       // (in the air) the attack instance it carries (the replay's)
+    u8 attack;          // (in the air) the attack it carries: its owner's move that made it (18 neutral B)
+    u8 x23;             // 0
+} PracticeHeldItem;     // 36 bytes
 
 typedef struct EventVars
 {

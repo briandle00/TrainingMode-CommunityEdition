@@ -5234,16 +5234,139 @@ static void Lab_HeldFor(const char *trial)
         ? 0 : event_vars->Practice_Held(trial, &stc_held_items);
 }
 
+// A shot in the air on a Trial's first frame (PRACTICE_HELD_FLYING): made the
+// way the move that fires it makes it - with the owner's attack set to the
+// one the shot carries (the move that fired it and its instance, which the
+// item takes at its making, and its damage's staling with them: the owner's
+// stale moves are the state's) - then given the replay's values: where it is,
+// its velocity, its life timer, and for a laser its angle, speed and length
+// as that many frames of flight leave them. Its hitboxes are then put where
+// it is, so its first frame's hit sweeps from there, as the game's does.
+#define FLY_FOX_LASER 54
+#define FLY_FALCO_LASER 55
+#define FLY_NEEDLE 79
+typedef void (*FlyLaserMaker)(GOBJ *fighter, Vec3 *pos, int msid, int kind, float angle, float speed);
+#define FLY_LASER_MAKE ((FlyLaserMaker)0x8029C504)           // it_8029C504: Fox's and Falco's shot
+#define FLY_LASER_ANIM ((int (*)(GOBJ *))0x8029C6F4)          // the laser's frame: its velocity, facing, turn and length
+typedef GOBJ *(*FlyNeedleMaker)(GOBJ *fighter, Vec3 *pos, int kind, float facing);
+#define FLY_NEEDLE_MAKE ((FlyNeedleMaker)0x802AFD8C)         // Sheik's needle, made
+#define FLY_NEEDLE_THROW ((void (*)(GOBJ *, GOBJ *, int))0x802AFEA8)  // ...and thrown (0)
+#define FLY_HIT_PLACE ((void (*)(GOBJ *))0x8027137C)          // an item's hitboxes put where it is
+
+static GOBJ *Lab_FlyFind(GOBJ *ft, int kind, GOBJ **made, int n_made)
+{
+    // the item of this kind the fighter owns that none before made
+    for (GOBJ *g = (*stc_gobj_lookup)[MATCHPLINK_ITEM]; g; g = g->next) {
+        ItemData *id = g->userdata;
+        if (id == NULL || id->kind != kind || id->fighter_gobj != ft)
+            continue;
+        int seen = 0;
+        for (int k = 0; k < n_made; k++)
+            seen |= made[k] == g;
+        if (!seen)
+            return g;
+    }
+    return NULL;
+}
+
+static GOBJ *Lab_FlyGive(const PracticeHeldItem *h, GOBJ *ft, GOBJ **made, int n_made)
+{
+    FighterData *fd = ft->userdata;
+    int mirror = event_vars->loaded_mirrored;
+    Vec3 pos = { mirror ? -h->x : h->x, h->y, 0 };
+    float vx = mirror ? -h->vx : h->vx, vy = h->vy;
+    float facing = mirror ? -h->facing : h->facing;
+    // the owner's attack as the move that fired it had it, while it is made
+    int atk = fd->atk_kind;
+    u16 inst = *(u16 *)((u8 *)fd + 0x206C);
+    fd->atk_kind = h->attack;
+    *(u16 *)((u8 *)fd + 0x206C) = h->instance;
+    GOBJ *item = NULL;
+    switch (h->kind) {
+    case FLY_FOX_LASER:
+    case FLY_FALCO_LASER: {
+        float angle = atan2(vy, vx);
+        while (angle < 0)
+            angle += M_PI * 2;
+        float speed = sqrtf(vx * vx + vy * vy);
+        FLY_LASER_MAKE(ft, &pos, h->state, h->kind, angle, speed);
+        item = Lab_FlyFind(ft, h->kind, made, n_made);
+        if (item == NULL)
+            break;
+        ItemData *id = item->userdata;
+        float *attr = *(float **)((u8 *)id->itData + 4);   // lifetime, length
+        float *lv = (float *)((u8 *)id + 0xDD4);           // length, angle, speed, last position
+        // frames flown: each one adds |speed| / 11.25 to its length, up to the
+        // full length; the last is the laser's own frame below
+        int flown = (int)(attr[0] - h->timer + 0.5f);
+        float len = 0;
+        for (int k = 1; k < flown; k++) {
+            len += fabs(speed) / 11.25f;
+            if (len > attr[1])
+                len = attr[1];
+        }
+        lv[0] = len;
+        id->lifetime = h->timer + 1;
+        FLY_LASER_ANIM(item);
+        id->pos = pos;
+        lv[3] = pos.X;
+        lv[4] = pos.Y;
+        lv[5] = 0;
+        break;
+    }
+    case FLY_NEEDLE: {
+        item = FLY_NEEDLE_MAKE(ft, &pos, h->kind, facing);
+        if (item == NULL)
+            break;
+        FLY_NEEDLE_THROW(item, ft, 0);
+        ItemData *id = item->userdata;
+        id->pos = pos;
+        id->self_vel.X = vx;
+        id->self_vel.Y = vy;
+        id->self_vel.Z = 0;
+        id->lifetime = h->timer;
+        // where it was the frame before, and the needle turned along its flight
+        float *last = (float *)((u8 *)id + 0xDE4);
+        last[0] = pos.X - vx;
+        last[1] = pos.Y - vy;
+        last[2] = 0;
+        JOBJ *child = ((JOBJ *)item->hsd_object)->child;
+        if (child != NULL) {
+            child->rot.X = -id->facing_direction * atan2(vy, vx);
+            JOBJ_SetMtxDirtySub(child);
+        }
+        break;
+    }
+    }
+    fd->atk_kind = atk;
+    *(u16 *)((u8 *)fd + 0x206C) = inst;
+    if (item == NULL)
+        return NULL;
+    JOBJ *jobj = item->hsd_object;
+    jobj->trans = ((ItemData *)item->userdata)->pos;
+    JOBJ_SetMtxDirtySub(jobj);
+    FLY_HIT_PLACE(item);
+    return item;
+}
+
 static void Lab_HeldGive(void)
 {
     // (making them never moves the game's random stream: a turnip draws its
     // face, put back below; every load leaves the stream as it was)
     u32 seed = **stc_rng_seed;
+    GOBJ *made[PRACTICE_HELD_ITEMS];
+    int n_made = 0;
     for (int i = 0; i < stc_held_n; i++) {
         const PracticeHeldItem *h = &stc_held_items[i];
         GOBJ *ft = h->sub == 0 ? Fighter_GetGObj(h->ply) : NULL;
         if (ft == NULL)
             continue;
+        if (h->flags & PRACTICE_HELD_FLYING) {
+            GOBJ *shot = Lab_FlyGive(h, ft, made, n_made);
+            if (shot != NULL && n_made < PRACTICE_HELD_ITEMS)
+                made[n_made++] = shot;
+            continue;
+        }
         FighterData *fd = ft->userdata;
         if (fd->item_held != NULL || fd->x1978 != NULL)
             continue;

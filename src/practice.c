@@ -699,6 +699,7 @@ typedef struct PracticeHeldFile
     PracticeHeldTrial trials[HELD_TRIALS];
 } PracticeHeldFile;
 _Static_assert(sizeof(PracticeHeldFile) <= PRACTICE_SIZE, "one card block");
+_Static_assert(sizeof(PracticeHeldItem) == 36, "the app's practice.HELD_ITEM");
 static u8 stc_held_raw[PRACTICE_SIZE + 32];
 static bool stc_held_ok = false;
 
@@ -717,7 +718,7 @@ static void Practice_HeldBoot(void)
     u32 size = CARDGetStatus(0, info.fileNo, &stat) == CARD_RESULT_READY ? stat.length : 0;
     if (size >= PRACTICE_SIZE
             && CARDRead(&info, Practice_HeldBuffer(), PRACTICE_SIZE, 0) == CARD_RESULT_READY
-            && strncmp(Practice_HeldBuffer()->magic, "MLH1", 4) == 0)
+            && strncmp(Practice_HeldBuffer()->magic, "MLH2", 4) == 0)
         stc_held_ok = true;
     CARDClose(&info);
 }
