@@ -63,6 +63,8 @@ enum option_kind {
     OPTKIND_TOGGLE,
 };
 
+// (practice.h declares Practice_Held with events.h's held-item record, which this test does not need)
+typedef struct PracticeHeldItem PracticeHeldItem;
 #include "../src/practice.h"
 #include "../src/practice_menu.inc"
 #include "../src/practice_ring.inc"
