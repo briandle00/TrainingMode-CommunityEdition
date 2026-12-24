@@ -10,6 +10,9 @@ static GOBJ *infodisp_gobj_hmn;
 static GOBJ *infodisp_gobj_cpu;
 static RecData rec_data;
 static Savestate_v1 *rec_state;
+// The personal save state (D-Left's) is the recording's first frame until D-Right saves another: it is saved
+// from it on every recording load, so it gets the recording's held items too (a save state holds no items)
+static bool stc_personal_is_rec = false;
 static _HSD_ImageDesc snap_image = {0};
 static _HSD_ImageDesc resized_image = {
     .format = 4,
@@ -1154,6 +1157,7 @@ static void Lab_ComboResetThink(GOBJ *hmn, FighterData *hmn_data, GOBJ *cpu,
 
             // resets from here on return to the new setup
             event_vars->Savestate_Save_v1(event_vars->savestate, Savestate_Silent);
+            stc_personal_is_rec = false;
         }
     }
 
@@ -6148,6 +6152,7 @@ void Record_OnSuccessfulSave(int deleteRecordings)
 
     // also save to personal savestate
     event_vars->Savestate_Save_v1(event_vars->savestate, 0);
+    stc_personal_is_rec = true;
     event_vars->savestate_saved_while_mirrored = event_vars->loaded_mirrored;
 
     // take screenshot
@@ -6280,6 +6285,7 @@ void Record_MemcardLoad(int slot, int file_no)
 
             // save to personal savestate
             event_vars->Savestate_Save_v1(event_vars->savestate, 0);
+            stc_personal_is_rec = true;
             event_vars->savestate_saved_while_mirrored = event_vars->loaded_mirrored;
 
             Trials_OnMemcardLoad(slot, file_no);
@@ -6329,6 +6335,10 @@ void Record_RerollSlotRNG(void) {
 // Ready's first held frame puts the state back as it was loaded, before any
 // proc runs (Record_ReloadHeld, from Trials_PauseCheck).
 static Savestate_v1 *stc_loaded_state = NULL;  // what Record_Restart last loaded, and how
+static bool Lab_StateHasHeld(Savestate_v1 *savestate)
+{
+    return savestate == rec_state || (savestate == event_vars->savestate && stc_personal_is_rec);
+}
 static int stc_loaded_flags = 0;
 static int stc_reload_due = false;
 static float stc_loaded_pct[2];                // the fighters' percent as loaded (and rerolled)
@@ -6367,7 +6377,7 @@ void Record_Restart(Savestate_v1 *savestate, int flags) {
     if (mirror) flags |= Savestate_Mirror;
     event_vars->Savestate_Load_v1(savestate, flags);
     // the items held on the recording's first frame (none on any other state)
-    if (savestate == rec_state)
+    if (Lab_StateHasHeld(savestate))
         Lab_HeldGive();
     stc_loaded_state = savestate;
     stc_loaded_flags = flags;
@@ -6387,7 +6397,7 @@ static void Record_ReloadHeld(void)
         return;
     stc_reload_due = false;
     event_vars->Savestate_Load_v1(stc_loaded_state, stc_loaded_flags | Savestate_Silent);
-    if (stc_loaded_state == rec_state)
+    if (Lab_StateHasHeld(stc_loaded_state))
         Lab_HeldGive();
     for (int i = 0; i < 2; i++) {
         FighterData *fd = Fighter_GetGObj(i)->userdata;
@@ -8958,6 +8968,7 @@ void Savestates_Update()
                     {
                         // save state
                         event_vars->Savestate_Save_v1(event_vars->savestate, 0);
+                        stc_personal_is_rec = false;
                         event_vars->savestate_saved_while_mirrored = event_vars->loaded_mirrored;
                         save_timer[port] = 0; // Reset timer after saving
                         lockout_timer = LOCKOUT_DURATION;
@@ -10850,6 +10861,7 @@ void Event_Think(GOBJ *event)
     // This cannot be done in Event_Init, so we do it here.
     if (!event_vars->savestate->is_exist) {
         event_vars->Savestate_Save_v1(event_vars->savestate, Savestate_Silent);
+        stc_personal_is_rec = false;
         event_vars->savestate_saved_while_mirrored = event_vars->loaded_mirrored;
     }
 
