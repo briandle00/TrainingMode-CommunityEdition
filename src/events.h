@@ -359,6 +359,11 @@ typedef struct EventVars
     // menu then opens and closes on that controller's Start only (the Lab:
     // a moment's player, the first controller to press on its Ready card)
     int player_port;
+    // ...and the controllers' own stick bytes of each frame of a Trial's
+    // recording (MLRAW on the card): how many frames (0: none) and per frame
+    // the human's then the CPU's raw stick, raw C-stick and the processed
+    // bytes they go with (8 signed bytes each)
+    int (*Practice_Raw)(const char *trial, const s8 **rows);
 } EventVars;
 #define event_vars_ptr_loc ((EventVars**)0x803d7054)
 #define event_vars (*event_vars_ptr_loc)

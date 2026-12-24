@@ -397,5 +397,6 @@ int Practice_SlotChances(const char *trial, u8 *chance);
 int Practice_TrialGoal(const char *trial, void *goal);
 int Practice_Seeds(const char *trial, const u32 **rows, u32 *step, const u8 **draws);
 int Practice_Held(const char *trial, const PracticeHeldItem **items);
+int Practice_Raw(const char *trial, const s8 **rows);
 
 #endif

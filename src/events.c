@@ -800,6 +800,7 @@ EventVars stc_event_vars = {
     .Practice_Unscored = Practice_Unscored,
     .Practice_Seeds = Practice_Seeds,
     .Practice_Held = Practice_Held,
+    .Practice_Raw = Practice_Raw,
 };
 
 static GOBJ *stc_msgmgr;

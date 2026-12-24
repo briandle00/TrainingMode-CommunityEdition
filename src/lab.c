@@ -5211,6 +5211,63 @@ static void Lab_SeedsFor(const char *trial)
     event_vars->rng->seed_hook = stc_seed_n > 0 && stc_seed_draws != NULL ? Lab_SeedHook : NULL;
 }
 
+// The controllers' own stick bytes as the recording's game had them (MLRAW on
+// the card). A recording keeps the processed stick (the byte the game's
+// normalized axis makes: at most 80 away from the center), but the game's
+// controller fixes read the controller's own byte: UCF's 1.0 cardinals make a
+// stick past 79 exactly 1.0 (so a raw -104 drifted at the full 0.9 where the
+// recording's -79 gave 0.88875), its dashback and shield drop read the frames
+// before. Slippi's playback restores the two separately (RestoreGameFrame.asm);
+// here the raw bytes go to the pad and the raw pad as each recording frame is
+// played, on the fighter's own recording (slot 1, the real game's) while it
+// still holds the processed bytes they go with - a re-recorded, edited or
+// other slot's frame keeps the processed byte as before.
+static const s8 *stc_raw_rows = NULL;
+static int stc_raw_n = 0;           // recording frames with raw bytes, from 1
+
+static void Lab_RawFor(const char *trial)
+{
+    stc_raw_rows = NULL;
+    stc_raw_n = event_vars->Practice_Raw == NULL || trial == NULL
+        ? 0 : event_vars->Practice_Raw(trial, &stc_raw_rows);
+}
+
+static s8 Lab_RawNeg(s8 v)
+{
+    return v == -128 ? 127 : -v;
+}
+
+static void Lab_RawPut(GOBJ *fighter, int ply, RecInputData *input_data, RecInputs *inputs, int play_frame,
+                       bool mirror)
+{
+    if (stc_raw_n <= 0 || ply < 0 || ply > 1)
+        return;
+    if (input_data != (ply == 0 ? rec_data.hmn_inputs[0] : rec_data.cpu_inputs[0]))
+        return;
+    int f = play_frame + stc_seed_shift;
+    if (f < 1 || f > stc_raw_n)
+        return;
+    const s8 *r = stc_raw_rows + ((f - 1) * 2 + ply) * 8;
+    // the recording's processed bytes, as written or turned by Mirrored Playback
+    int turned;
+    if (inputs->stickX == r[4] && inputs->substickX == r[6])
+        turned = 0;
+    else if (inputs->stickX == -r[4] && inputs->substickX == -r[6])
+        turned = 1;
+    else
+        return;
+    if (inputs->stickY != r[5] || inputs->substickY != r[7])
+        return;
+    bool neg = turned != (mirror ? 1 : 0);
+    FighterData *fighter_data = fighter->userdata;
+    HSD_Pad *pad = PadGetEngine(fighter_data->pad_index);
+    PADStatus *stat = PadGetRaw(fighter_data->pad_index);
+    pad->stickX = stat->stickX = neg ? Lab_RawNeg(r[0]) : r[0];
+    pad->stickY = stat->stickY = r[1];
+    pad->substickX = stat->substickX = neg ? Lab_RawNeg(r[2]) : r[2];
+    pad->substickY = stat->substickY = r[3];
+}
+
 // The items the fighters hold on a Trial's first frame (MLHELD on the card):
 // the save state has no items, so each load of the recording's state makes
 // them again and puts them in the same hands, the way the move that made them
@@ -5721,6 +5778,7 @@ void Record_Update(int ply, RecInputData *input_data, RecInputData *rerecord_inp
 
             RecInputs *inputs = &input_data->inputs[play_frame - 1];
             Record_SetInputs(fighter, inputs, event_vars->loaded_mirrored);
+            Lab_RawPut(fighter, ply, input_data, inputs, play_frame, event_vars->loaded_mirrored);
             break;
         }
         case (RECMODE_CPU_RERECORD):
@@ -8047,6 +8105,7 @@ static void Trials_Begin(void)
     stc_trial_cut = false;
     Lab_SeedsFor(stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : NULL);
     Lab_HeldFor(stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : NULL);
+    Lab_RawFor(stc_trials_cur >= 0 ? stc_trials[stc_trials_cur].name : NULL);
     Record_LoadSavestate(rec_state);
     Trials_HUDShow(true);
     Trials_HUDBuild();
@@ -8875,6 +8934,7 @@ void Trials_ChangeMode(GOBJ *menu_gobj, int value)
     if (value == TRIAL_OFF) {
         Lab_SeedsFor(NULL);
         Lab_HeldFor(NULL);
+        Lab_RawFor(NULL);
         Trials_HUDShow(false);
         // (a lead-in's Ready kept your side on its recording: the Lab's again)
         Trials_LeadEnd();

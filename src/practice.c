@@ -686,6 +686,73 @@ int Practice_Seeds(const char *trial, const u32 **rows, u32 *step, const u8 **dr
     return 0;
 }
 
+// The controllers' own stick bytes for the request's Trials (MLRAW, a file of
+// its own beside the request): "MLW1", a count, a row per Trial (its name,
+// where its frames start, how many), then per recording frame from 1 and per
+// fighter (the human's, then the CPU's) eight signed bytes: the stick, the
+// C-stick as the controller gave them (Slippi's raw analog bytes; where the
+// replay has none, its processed byte) and the recording's own processed
+// bytes they go with. Read whole at boot; lab.c writes them to the pad as the
+// recording plays (UCF reads the controller's own byte, not the processed one).
+#define RAW_FILENAME "MLRAW"
+#define RAW_BLOCKS 4
+#define RAW_TRIALS 16
+typedef struct PracticeRawTrial
+{
+    char trial[32];
+    u32 at;
+    u32 n;              // recording frames
+} PracticeRawTrial;
+typedef struct PracticeRawHead
+{
+    char magic[4];
+    u32 n;
+    PracticeRawTrial trials[RAW_TRIALS];
+} PracticeRawHead;
+static u8 stc_raw_file[RAW_BLOCKS * PRACTICE_SIZE + 32];
+static u32 stc_raw_size = 0;        // bytes read; 0: no file
+
+static u8 *Practice_RawBuffer(void)
+{
+    return (u8 *)(((u32)stc_raw_file + 31) & ~31);
+}
+
+static void Practice_RawBoot(void)
+{
+    stc_raw_size = 0;
+    CARDFileInfo info;
+    if (CARDOpen(0, RAW_FILENAME, &info) != CARD_RESULT_READY)
+        return;
+    CARDStat stat;
+    u32 size = CARDGetStatus(0, info.fileNo, &stat) == CARD_RESULT_READY ? stat.length : 0;
+    if (size > RAW_BLOCKS * PRACTICE_SIZE)
+        size = RAW_BLOCKS * PRACTICE_SIZE;
+    if (size >= sizeof(PracticeRawHead)
+            && CARDRead(&info, Practice_RawBuffer(), size, 0) == CARD_RESULT_READY
+            && strncmp((char *)Practice_RawBuffer(), "MLW1", 4) == 0)
+        stc_raw_size = size;
+    CARDClose(&info);
+}
+
+int Practice_Raw(const char *trial, const s8 **rows)
+{
+    PracticeRawHead *h = (PracticeRawHead *)Practice_RawBuffer();
+    *rows = NULL;
+    if (!stc_practice_on || stc_raw_size == 0 || trial == NULL)
+        return 0;
+    int n = h->n < RAW_TRIALS ? h->n : RAW_TRIALS;
+    for (int i = 0; i < n; i++) {
+        PracticeRawTrial *t = &h->trials[i];
+        if (strncmp(t->trial, trial, sizeof(t->trial) - 1) != 0)
+            continue;
+        if (t->n == 0 || t->at < sizeof(PracticeRawHead) || t->at + t->n * 16 > stc_raw_size)
+            return 0;
+        *rows = (const s8 *)(Practice_RawBuffer() + t->at);
+        return t->n;
+    }
+    return 0;
+}
+
 // The items the fighters hold on a Trial's first frame (MLHELD, a file of its
 // own beside the request; the save state has no items): "MLH1", a count, then
 // per Trial its name and up to PRACTICE_HELD_ITEMS items (PracticeHeldItem).
@@ -771,6 +838,7 @@ void Practice_Boot(void)
         Practice_RingBoot();
         Practice_SeedsBoot();
         Practice_HeldBoot();
+        Practice_RawBoot();
     }
     Practice_Unmount(0);
     if (!valid)
