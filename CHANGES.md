@@ -288,6 +288,26 @@ The owner's pick from the review's proposal (zekku's `PROPOSAL.txt`, A-F).
   about 140, past the game's light shield at 43), or a button (A, B, X, Y,
   Z, digital L or R). A stick at 23-31 units or a trigger at 30-55 is
   neither.
+- **M. A lead-in before free play** (branch `practice-lead`, on first-press).
+  A free-play row with the goal flag `PRACTICE_GOAL_LEAD` (0x10) plays its
+  `lead` as a judged goal's (I): your real game, both sides, from the save
+  state to the frame you take over on, the controller yours there. zekku
+  sends it a second before the simulation's takeover (more when you were
+  already committed then, two seconds at most), so the moment no longer
+  starts mid-move or a frame before the input it needs. Nothing in it is
+  judged or said (no "No result"); its hits are had, so D and H run from
+  the hand-over as in a watch taken over. A white bar over the stage counts
+  down to the hand-over (no text). Let go of the controller, then move, and
+  it is yours from that frame, before the hand-over (L's rest and a move);
+  the press that started it from Ready, held, takes nothing over and is
+  yours at the hand-over. Every start again plays it again: D-Left,
+  Restart, Ready after its time is up (now through `Trials_Again`, which
+  puts your side on its recording from the load on). Without the flag a
+  free row's lead is nothing, as before, and an older build ignores the
+  flag: zekku sends the earlier save state only to a build with the mark
+  `MLLEAD1` (`TRIAL_LEAD_MARK`). The rules are `src/trial_lead.inc`,
+  host-tested in `tests/trial_lead_test.c`. No change to the practice
+  file's layout.
 - **Practice file version 7**: the request's `trial_flags` (0x37, padding
   before): `PRACTICE_TRIAL_KEEP_GOING`, `PRACTICE_TRIAL_UNSCORED` for every
   Trial it opens; the results' `unscored` (0x11E).

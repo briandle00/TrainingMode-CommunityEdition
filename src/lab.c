@@ -6561,6 +6561,7 @@ static int stc_trial_inherit = -2;
 // L-cancel (Slippi's flag, and lcancel.c's).
 #include "trial_landing.inc"
 #include "trial_takeover.inc"
+#include "trial_lead.inc"
 #include "trial_claim.inc"
 #define TRIAL_LCANCEL 7
 #define TRIAL_KIRBY_JUMPS_LAST 350      // JumpAerialF1 .. JumpAerialF5Met, from 341
@@ -6730,6 +6731,14 @@ static u8 stc_trial_lead_cpu_met = 0;   // the real game's hits up to the handov
 static u8 stc_trial_lead_hmn_met = 0;
 static int stc_trial_lead_hit_t = -1;   // the lead-in's last hit on the CPU, its frame (-1 none)
 static int stc_trial_judging = false;   // a judged goal has had its first frame after the handover
+// M. Free play's lead-in (trial_lead.inc): a free-play row with the lead flag
+// starts `lead` frames before the takeover, your real game playing both sides,
+// a bar counting down to the hand-over, any move after the controller rested
+// taking over sooner. Nothing is judged in it (no "No result"); D and H run
+// from the hand-over, the hits the lead-in played had, as in a watch taken over.
+static int stc_trial_lead_rest = false; // the controller has rested since the attempt started
+// (read once a moment: its string stays in the build, for zekku's check)
+static const char *volatile stc_trial_lead_mark = TRIAL_LEAD_MARK;
 
 // D. A CPU that stops pretending: the CPU plays the opponent's real inputs
 // until the attempt goes another way than the real game - a hit on either of
@@ -7082,11 +7091,22 @@ static int Trials_Judged(void)
         || g == TRIAL_GOAL_ESCAPE;
 }
 
+// M: a free-play moment with a lead-in (the lead flag)
+static int Trials_FreeLead(void)
+{
+    return stc_trial_has_goal && stc_trial_goal.goal == TRIAL_GOAL_FREE
+        && Lead_Frames(false, true, stc_trial_goal.flags, stc_trial_goal.lead) > 0;
+}
+
 // G: frames of your own real game before you take over (0: none)
 static int Trials_Lead(void)
 {
-    // (I: every judged goal; zekku sends none for one it starts on the moment)
-    return Trials_Judged() ? stc_trial_goal.lead : 0;
+    // (I: every judged goal; zekku sends none for one it starts on the moment.
+    // M: free play only with the lead flag)
+    if (!stc_trial_has_goal)
+        return 0;
+    return Lead_Frames(Trials_Judged(), stc_trial_goal.goal == TRIAL_GOAL_FREE, stc_trial_goal.flags,
+                       stc_trial_goal.lead);
 }
 
 // I: a Trial of yours with a lead-in (Record_Update: the load's frame plays
@@ -7295,13 +7315,14 @@ static void Trials_TimeUp(FighterData *hmn_data)
         Trials_Result(false, say);
         return;
     }
-    // nothing to judge: Ready again - or, Keep Going, play on
+    // nothing to judge: Ready again - or, Keep Going, play on (M: a lead-in
+    // played again from its start, Trials_Again)
     if (Trials_KeepOn() && stc_trial_attempting) {
         Trials_KeepStart();
         Trials_HUDBuild();
         return;
     }
-    Record_LoadSavestate(rec_state);
+    Trials_Again();
 }
 
 // one side's hits this frame against the real game's (`real`, frames from the
@@ -7431,7 +7452,11 @@ static void Trials_Departure(GOBJ *hmn, FighterData *hmn_data, GOBJ *cpu, Fighte
     // the window its opening hit may come in (L: none in a watch taken over,
     // which is judged on nothing)
     int lead = Trials_Lead();
-    if (lead > 0 && t <= lead + TRIAL_HIT_SLACK + 1 && !stc_trial_taken) {
+    if (lead > 0 && t <= lead + TRIAL_HIT_SLACK + 1 && !stc_trial_taken && Trials_FreeLead()) {
+        // M: free play's lead-in is never a result: its hits are only had
+        Trials_LeadHit(stc_trial_goal.cpu_hits, &stc_trial_lead_cpu_met, t, cpu_hit);
+        Trials_LeadHit(stc_trial_goal.hmn_hits, &stc_trial_lead_hmn_met, t, hmn_hit);
+    } else if (lead > 0 && t <= lead + TRIAL_HIT_SLACK + 1 && !stc_trial_taken) {
         int extra = Trials_LeadHit(stc_trial_goal.cpu_hits, &stc_trial_lead_cpu_met, t, cpu_hit)
             | Trials_LeadHit(stc_trial_goal.hmn_hits, &stc_trial_lead_hmn_met, t, hmn_hit);
         if (extra && t < lead) {
@@ -7940,6 +7965,16 @@ static void Trials_HUD_GX(GOBJ *gobj, int pass)
     Trials_CardRest(0, false);
     event_vars->HUD_DrawInfoPanel(stc_trial_hud_labelp, stc_trial_hud_infop,
                                   stc_trial_hud_rows);
+    // M: free play's lead-in, a bar over the stage counting down to the hand-over
+    if (stc_trial_mode == TRIAL_TRY && stc_trial_attempting && !stc_trial_handed && Trials_FreeLead()) {
+        float left = Lead_BarLeft(Trials_Lead(), Record_GetCurrFrame());
+        if (left > 0.f) {
+            Rect bar[2] = { { -TRIAL_CARD_W / 2, 12.f, TRIAL_CARD_W, 0.8f },
+                            { -TRIAL_CARD_W / 2, 12.f, TRIAL_CARD_W * left, 0.8f } };
+            GXColor color[2] = { { 0, 0, 0, 150 }, { 235, 235, 235, 220 } };
+            event_vars->HUD_DrawRects(bar, color, 2);
+        }
+    }
     // the result, big in the middle (J: playing on, for its half second only)
     if (stc_trial_result != TRIAL_RESULT_NONE
             && !(stc_trial_keep && stc_trial_result_timer >= TRIAL_RESULT_WAIT)) {
@@ -8067,6 +8102,7 @@ static void Trials_Begin(void)
     stc_trial_has_goal = stc_trial_goal_row > 0;
     if (!stc_trial_has_goal)
         memset(&stc_trial_goal, 0, sizeof(stc_trial_goal));
+    (void)stc_trial_lead_mark;          // M: (kept in the build)
 
     stc_trial_target_n = -1;
     // the checklist known before any demo: zekku's steps (a missed reversal's
@@ -8192,6 +8228,7 @@ static void Trials_AttemptStart(void)
     // G: a lead-in plays your own real game, nothing taking it over, until
     // the opening hit (Trials_Think hands the controller over)
     stc_trial_handed = false;
+    stc_trial_lead_rest = false;        // M: (the move that started it is no takeover)
     if (Trials_Lead() > 0)
         Trials_LeadArm();
     Trials_HUDBuild();
@@ -8414,6 +8451,32 @@ static void Trials_WatchTakeover(void)
     stc_trial_cpu_shift = 0;
     stc_trial_departed = false;
     Trials_HUDBuild();
+}
+
+// M: a frame of free play's lead-in - the controller at rest since the
+// attempt started, then a move, and it is yours from this frame (as the
+// hand-over: Trials_Think). The pad as Trials_WatchTakeover reads it
+static int Trials_LeadTakeover(void)
+{
+    if (!Trials_FreeLead() || Pause_CheckStatus(1) == 2)
+        return false;
+    HSD_Pad *hp = PadGetMaster(stc_hmn_controller);
+    TakeoverPad pad = {
+        .buttons = hp->held & (HSD_BUTTON_A | HSD_BUTTON_B | HSD_BUTTON_X | HSD_BUTTON_Y
+                               | HSD_TRIGGER_Z | HSD_TRIGGER_L | HSD_TRIGGER_R),
+        .sx = hp->fstickX, .sy = hp->fstickY, .cx = hp->fsubstickX, .cy = hp->fsubstickY,
+        .tl = hp->triggerLeft, .tr = hp->triggerRight,
+    };
+    if (LabOptions_General[OPTGEN_FRAME].val) {
+        int step = LabValues_FrameAdvButtonMask[LabOptions_Controls[OPTCTRL_FRAME_ADVANCE].val]
+            | LabValues_FrameDecButtonMask[LabOptions_Controls[OPTCTRL_FRAME_DECREMENT].val];
+        pad.buttons &= ~step;
+        if (step & HSD_TRIGGER_L)
+            pad.tl = 0;
+        if (step & HSD_TRIGGER_R)
+            pad.tr = 0;
+    }
+    return Lead_TakeoverStep(&stc_trial_lead_rest, &pad, Record_GetCurrFrame(), Trials_Lead());
 }
 
 // a trial carried over from the import screen: Trials back on as it was
@@ -8814,9 +8877,11 @@ void Trials_Think(GOBJ *hmn, GOBJ *cpu)
         return;
     }
 
-    // G: the lead-in over, the controller is yours (Record's takeover path)
+    // G: the lead-in over, the controller is yours (Record's takeover path) -
+    // M: in free play's, sooner on a move of yours
     if (stc_trial_mode == TRIAL_TRY && stc_trial_attempting && !stc_trial_handed
-            && stc_trial_watching == TRIAL_WATCH_NONE && Record_GetCurrFrame() >= Trials_Lead()) {
+            && stc_trial_watching == TRIAL_WATCH_NONE
+            && (Record_GetCurrFrame() >= Trials_Lead() || Trials_LeadTakeover())) {
         stc_trial_handed = true;
         if (Trials_Lead() > 0) {
             stc_playback_cancelled_hmn = true;

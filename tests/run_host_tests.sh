@@ -19,3 +19,5 @@ gcc -std=gnu11 -Wall -Wextra -Werror -Wno-missing-field-initializers -o build/tr
 ./build/trial_claim_test
 gcc -std=gnu11 -Wall -Wextra -Werror -o build/css_slots_test tests/css_slots_test.c
 ./build/css_slots_test
+gcc -std=gnu11 -Wall -Wextra -Werror -Wno-missing-field-initializers -o build/trial_lead_test tests/trial_lead_test.c
+./build/trial_lead_test

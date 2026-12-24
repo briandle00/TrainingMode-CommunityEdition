@@ -146,6 +146,7 @@ enum PracticeGoalKind
 #define PRACTICE_GOAL_TIERED 0x01   // flags: Phillip's options (the slot chances) after a clear
 #define PRACTICE_GOAL_PUNISH 0x02   // flags: a punish's stock (a miss is "they got out")
 #define PRACTICE_GOAL_LOST 0x08     // flags: ESCAPE - the real game lost the stock in this punish
+#define PRACTICE_GOAL_LEAD 0x10     // flags: FREE - play its lead (a lead-in before the takeover, trial_lead.inc)
 #define PRACTICE_GOAL_HITS_N 8
 
 typedef struct PracticeGoalTable
@@ -169,7 +170,7 @@ typedef struct PracticeTrialGoal
     u16 cpu_hits[PRACTICE_GOAL_HITS_N]; // 0x3C frames from the savestate the real game's hits on the CPU came on; 0xFFFF none
     u16 hmn_hits[PRACTICE_GOAL_HITS_N]; // 0x4C ... and on the human
     u16 end;            // 0x5C the frame the judging ends on (0: the recording's end)
-    u16 lead;           // 0x5E ESCAPE: frames of your own real game before you take over (0: none)
+    u16 lead;           // 0x5E a judged goal, or FREE with the LEAD flag: frames of your own real game before you take over (0: none)
 } PracticeTrialGoal;    // 0x60
 
 // how a step is told from the game (PracticePunishStep.check)
