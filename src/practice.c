@@ -4,6 +4,8 @@
 
 // the run ring: its pure parts, which the host test runs too
 #include "practice_ring.inc"
+// the character select's human and CPU slots (by port), host-tested too
+#include "css_slots.inc"
 
 // Melee Lab edition, the practice loop: boot straight into what Melee Lab asked
 // for, and keep a tally of how it goes on the card for Melee Lab to read after
@@ -506,6 +508,11 @@ static int Practice_Setup(PracticeStep *s, int file_no)
             | ((flags & PRACTICE_TRIAL_KEEP_GOING) ? ONLOAD_KEEPGOING : 0)
             | ((flags & PRACTICE_TRIAL_UNSCORED) ? ONLOAD_PRACTICE : 0);
     } else {
+        // no moment left pending from a step before: the Lab's character
+        // select would open it again (lab_css.c, OnCSSLoad) in place of this
+        // step - a Training Lab step after a moment's
+        *stc_onload_fileno = -1;
+        *stc_onload_slot = 0;
         EventDesc *desc = GetEventDesc(page, event);
         if (s->fighter != 0xFF) {
             stc_memcard->EventBackup.c_kind = s->fighter;
@@ -837,9 +844,12 @@ static void Practice_CSSThink(GOBJ *gobj)
     PracticeStep *s = stc_cur;
     VSMinorData *css = *stc_css_minorscene;
     Preload *preload = Preload_GetTable();
+    // each in its player's own slot, the human's port and the CPU's (css_slots.inc)
+    int hmn_slot, cpu_slot;
+    CssSlots_Pick(*stc_css_hmnport, *stc_css_cpuport, &hmn_slot, &cpu_slot);
     if (stc_css_run_cpu) {
-        css->vs_data.match_init.playerData[1].c_kind = stc_css_cpu_kind;
-        css->vs_data.match_init.playerData[1].costume = stc_css_cpu_costume;
+        css->vs_data.match_init.playerData[cpu_slot].c_kind = stc_css_cpu_kind;
+        css->vs_data.match_init.playerData[cpu_slot].costume = stc_css_cpu_costume;
         preload->queued.fighters[1].kind = stc_css_cpu_kind;
         preload->queued.fighters[1].costume = stc_css_cpu_costume;
     }
@@ -847,8 +857,8 @@ static void Practice_CSSThink(GOBJ *gobj)
         Preload_Update();
         return;
     }
-    css->vs_data.match_init.playerData[0].c_kind = s->fighter;
-    css->vs_data.match_init.playerData[0].costume = s->costume;
+    css->vs_data.match_init.playerData[hmn_slot].c_kind = s->fighter;
+    css->vs_data.match_init.playerData[hmn_slot].costume = s->costume;
     preload->queued.fighters[0].kind = s->fighter;
     preload->queued.fighters[0].costume = s->costume;
     if (s->stage != 0xFF) {

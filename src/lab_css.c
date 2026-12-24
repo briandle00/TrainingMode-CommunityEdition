@@ -1,5 +1,6 @@
 #include "lab_common.h"
 #include <stddef.h>
+#include "css_slots.inc"
 
 // Static Variables
 static Arch_ImportData *stc_import_assets;
@@ -77,6 +78,25 @@ void OnCSSLoad(HSD_Archive *archive)
     Hazards_Button_Create();
 }
 
+// Melee Lab edition: a recording's fighters on the character select, each in
+// its player's own slot - the human's port and the CPU's (css_slots.inc) - and
+// in the preload table's human and CPU entries, which the match is made from.
+static void CSS_SetFighters(int hmn_kind, int hmn_costume, int cpu_kind, int cpu_costume)
+{
+    VSMinorData *css_minorscene = *stc_css_minorscene;
+    Preload *preload = Preload_GetTable();
+    int hmn_slot, cpu_slot;
+    CssSlots_Pick(*stc_css_hmnport, *stc_css_cpuport, &hmn_slot, &cpu_slot);
+    css_minorscene->vs_data.match_init.playerData[hmn_slot].c_kind = hmn_kind;
+    css_minorscene->vs_data.match_init.playerData[hmn_slot].costume = hmn_costume;
+    preload->queued.fighters[0].kind = hmn_kind;
+    preload->queued.fighters[0].costume = hmn_costume;
+    css_minorscene->vs_data.match_init.playerData[cpu_slot].c_kind = cpu_kind;
+    css_minorscene->vs_data.match_init.playerData[cpu_slot].costume = cpu_costume;
+    preload->queued.fighters[1].kind = cpu_kind;
+    preload->queued.fighters[1].costume = cpu_costume;
+}
+
 // Melee Lab edition, Trials: what pressing A on that file in Import does - the
 // fighters and stage from its header, then on into the Lab, which loads it.
 void Trials_AutostartThink(GOBJ *gobj)
@@ -119,14 +139,8 @@ void Trials_AutostartThink(GOBJ *gobj)
 
     VSMinorData *css_minorscene = *stc_css_minorscene;
     Preload *preload = Preload_GetTable();
-    css_minorscene->vs_data.match_init.playerData[0].c_kind = header.metadata.hmn;
-    css_minorscene->vs_data.match_init.playerData[0].costume = header.metadata.hmn_costume;
-    preload->queued.fighters[0].kind = header.metadata.hmn;
-    preload->queued.fighters[0].costume = header.metadata.hmn_costume;
-    css_minorscene->vs_data.match_init.playerData[1].c_kind = header.metadata.cpu;
-    css_minorscene->vs_data.match_init.playerData[1].costume = header.metadata.cpu_costume;
-    preload->queued.fighters[1].kind = header.metadata.cpu;
-    preload->queued.fighters[1].costume = header.metadata.cpu_costume;
+    CSS_SetFighters(header.metadata.hmn, header.metadata.hmn_costume,
+                    header.metadata.cpu, header.metadata.cpu_costume);
     css_minorscene->vs_data.match_init.stage = header.metadata.stage_external;
     preload->queued.stage = header.metadata.stage_external;
     Preload_Update();
@@ -1148,15 +1162,8 @@ void Menu_Confirm_Think(GOBJ *menu_gobj)
             u8 cpu_costume = header->metadata.cpu_costume;
             u16 stage_kind = header->metadata.stage_external;
 
-            // set fighters
-            css_minorscene->vs_data.match_init.playerData[0].c_kind = hmn_kind;
-            css_minorscene->vs_data.match_init.playerData[0].costume = hmn_costume;
-            preload->queued.fighters[0].kind = hmn_kind;
-            preload->queued.fighters[0].costume = hmn_costume;
-            css_minorscene->vs_data.match_init.playerData[1].c_kind = cpu_kind;
-            css_minorscene->vs_data.match_init.playerData[1].costume = cpu_costume;
-            preload->queued.fighters[1].kind = cpu_kind;
-            preload->queued.fighters[1].costume = cpu_costume;
+            // set fighters (in the human's and the CPU's own slots: CSS_SetFighters)
+            CSS_SetFighters(hmn_kind, hmn_costume, cpu_kind, cpu_costume);
 
             // set stage
             css_minorscene->vs_data.match_init.stage = stage_kind;
